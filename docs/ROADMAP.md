@@ -20,27 +20,27 @@
 
 ---
 
-## v0.1 — 通用 Rollout 日志协议 & 框架无关诊断器（MVP）
+## v0.1 — 通用 Rollout 日志协议 & 框架无关诊断器（MVP）[已完成 — `v0.1.0`]
 
 **目标**：不依赖 GPU、不绑定训练框架，先交付一个任何做 RLVR 的人都能直接拿来用的「RL 训练体检仪」。
 
 ### 范围与交付
-- `src/verirl/schema.py`：定义严格的 `RolloutRecord` JSONL 协议：
+- [x] `src/verirl/schema.py`：定义严格的 `RolloutRecord` JSONL 协议：
   - 必填字段：`step`、`prompt_id`、`group_id`、`completion_id`、`prompt`、`completion`、`completion_tokens`、`rewards`（拆分为 `task_reward` + `aux_rewards` 字典 + `total_reward`）、`action_type`、`error_tag`；
   - 可选字段：`eval_success`（独立 Held-out 评测真值）、`logprob_mean`、`entropy_mean`、`kl_mean`、`metadata`；
   - 严格校验：拒绝缺字段、非法数值（NaN/Inf）、不一致的 `total_reward` 口径或重复主键。
-- `src/verirl/diagnostics/`：
+- [x] `src/verirl/diagnostics/`：
   1. **零方差组细粒度分类**：统计总零方差组、任务正确性零方差组、**全错但存在辅助奖励方差的组（All-Wrong Aux-Variance Groups）**、有效对照组占比；
   2. **缩放不变性与辅助优势占比（`Auxiliary Advantage Ratio`）**：计算常规 GRPO 标准化下，全错辅助组贡献的绝对优势占比，并直接给出“调小辅助权重 $\lambda$ 仍不改变标准化优势”的诊断提示；
   3. **Reward–Success Gap**：按 step 对比训练总奖励均值与独立评测 `eval_success` 曲线，自动标记背离拐点（Reward 涨而 Success 跌）；
   4. **动作与长度漂移（Action & Length Drift）**：追踪各类 `action_type`（如 `call` / `clarify` / `refuse`）占比变化，以及正/负样本回复长度分化；
   5. **可疑作弊错题本（Hacking Casebook）**：自动抽取 Top-K「高 `total_reward` 但 `eval_success == False` 或长度异常」的样本对照展示。
-- `src/verirl/adapters/`：提供轻量适配器（含 `TRL` 回调导出示例），将外部框架 rollout 转为 `VeriRL` 标准 JSONL。
-- `verirl diagnose <rollouts.jsonl> --out <report.md>` CLI 命令。
+- [x] `src/verirl/adapters/`：提供轻量适配器（含 `TRL` 回调导出示例与 `generic` 字段映射），将外部框架 rollout 转为 `VeriRL` 标准 JSONL。
+- [x] `verirl diagnose <rollouts.jsonl> --out <report.md>` 与 `verirl convert` CLI 命令。
 
 ### 验收门禁
-- `pytest` 全通过：包含「全错组辅助奖励权重缩放到 0.1 倍时标准 GRPO 优势不变」的精确数值断言、异常脏日志拒绝测试、Report 端到端生成测试；
-- 附带 `examples/sample_hacking_rollouts.jsonl` 示例文件，单条命令即可生成可读 Markdown 体检报告。
+- [x] `pytest` 全通过：包含「全错组辅助奖励权重缩放到 0.1 倍时标准 GRPO 优势不变」的精确数值断言、异常脏日志拒绝测试、Report 端到端生成测试；
+- [x] 附带 `examples/sample_hacking_rollouts.jsonl` 示例文件（Synthetic Case Study），单条命令即可生成可读 Markdown 体检报告。
 
 ---
 

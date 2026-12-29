@@ -1,6 +1,6 @@
 [project]
 name = "verirl"
-version = "0.1.0.dev0"
+version = "0.1.0"
 description = "Framework-agnostic RLVR reward hacking diagnostics and transparent single-GPU post-training engine."
 readme = "README.md"
 license = { file = "LICENSE" }

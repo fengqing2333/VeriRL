@@ -1,4 +1,12 @@
 """VeriRL: Framework-agnostic RLVR diagnostics and transparent single-GPU post-training."""
 
-__all__ = ["__version__"]
-__version__ = "0.1.0.dev0"
+from verirl.schema import RolloutRecord, RolloutValidationError, dump_rollouts, load_rollouts
+
+__all__ = [
+    "__version__",
+    "RolloutRecord",
+    "RolloutValidationError",
+    "dump_rollouts",
+    "load_rollouts",
+]
+__version__ = "0.1.0"

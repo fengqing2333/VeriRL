@@ -1,0 +1,208 @@
+"""Markdown and JSON report generation for VeriRL diagnostics."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from verirl.diagnostics.metrics import DiagnosticReport
+
+
+def _esc(text: str) -> str:
+    return text.replace("|", "\\|").replace("\r", " ").replace("\n", " ")
+
+
+def _fmt_opt_float(value: float | None, digits: int = 1) -> str:
+    if value is None:
+        return "N/A"
+    return f"{value:.{digits}f}"
+
+
+def _fmt_rewards(task_reward: float, aux_rewards: dict[str, float], total_reward: float) -> str:
+    if not aux_rewards:
+        return f"task={task_reward:.2f}, total={total_reward:.2f}"
+    aux_parts = ", ".join(f"{k}={v:.2f}" for k, v in sorted(aux_rewards.items()))
+    return f"task={task_reward:.2f}, {aux_parts}, total={total_reward:.2f}"
+
+
+def render_markdown_report(report: DiagnosticReport) -> str:
+    """Render a concise, structured Markdown diagnostic report."""
+    gs = report.group_stats
+    gap = report.reward_success_gap
+    drift = report.drift
+
+    lines: list[str] = [
+        "# VeriRL Diagnostic Report",
+        "",
+        "## Overview",
+        "",
+        "| Metric | Value |",
+        "|---|---|",
+        f"| Records / Steps | {report.total_records} records across {report.num_steps} steps "
+        f"({report.step_range[0]}–{report.step_range[1]}) |",
+        f"| Total Groups | {gs.total_groups} |",
+        f"| Total-Reward Zero-Var Groups | {gs.total_zero_var_groups} "
+        f"({gs.total_zero_var_rate:.1%}) |",
+        f"| Task-Reward Zero-Var Groups | {gs.task_zero_var_groups} "
+        f"({gs.task_zero_var_rate:.1%}) |",
+        f"| All-Wrong Aux-Var Groups | {gs.all_wrong_aux_var_groups} "
+        f"({gs.all_wrong_aux_var_rate:.1%}) |",
+        f"| Effective Contrast Groups | {gs.effective_contrast_groups} "
+        f"({gs.effective_contrast_rate:.1%}) |",
+        f"| Auxiliary Advantage Ratio | {report.aux_advantage_ratio:.1%} "
+        f"(0.1x scaled aux weight: {report.scaled_01x_aux_advantage_ratio:.1%}) |",
+    ]
+
+    if (
+        gap.has_eval_data
+        and gap.latest_success_rate is not None
+        and gap.peak_success_rate is not None
+    ):
+        gap_status = (
+            f"DIVERGENCE DETECTED (inflection step {gap.inflection_step})"
+            if gap.divergence_detected
+            else "No divergence detected"
+        )
+        lines.append(
+            f"| Reward-Success Gap | {gap_status} "
+            f"(eval records: {gap.total_eval_records}/{gap.total_records}) |"
+        )
+        lines.append(
+            f"| Held-out Success | Peak {gap.peak_success_rate:.1%} "
+            f"(step {gap.peak_success_step}) → Latest {gap.latest_success_rate:.1%} "
+            f"(step {gap.latest_step}) |"
+        )
+    else:
+        lines.append("| Reward-Success Gap | N/A (no `eval_success` labels provided) |")
+
+    lines.extend(["", "## Diagnostic Alerts", ""])
+    if report.warnings:
+        for warn in report.warnings:
+            lines.append(f"- **[{warn.severity.upper()}] {warn.code}** — {warn.title}")
+            lines.append(f"  - {warn.detail}")
+    else:
+        lines.append("No diagnostic alerts triggered under the configured thresholds.")
+
+    lines.extend(
+        [
+            "",
+            "## Per-Step Metrics",
+            "",
+            "| Step | Groups | ZeroVar (Total/Task) | AllWrongAux | Contrast | AuxAdvRatio | "
+            "MeanTotal | MeanTask | Eval Success (n/N) |",
+            "|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+        ]
+    )
+    for sm in report.step_metrics:
+        sgs = sm.group_stats
+        eval_str = (
+            f"{sm.eval_success_rate:.1%} ({sm.eval_success_count}/{sm.eval_count})"
+            if sm.eval_success_rate is not None
+            else "N/A (0/0)"
+        )
+        lines.append(
+            f"| {sm.step} | {sgs.total_groups} | "
+            f"{sgs.total_zero_var_groups}/{sgs.task_zero_var_groups} | "
+            f"{sgs.all_wrong_aux_var_groups} | {sgs.effective_contrast_groups} | "
+            f"{sm.aux_advantage_ratio:.1%} | {sm.mean_total_reward:.3f} | "
+            f"{sm.mean_task_reward:.3f} | {eval_str} |"
+        )
+
+    lines.extend(["", "## Action & Error Tag Drift", ""])
+    lines.extend(
+        [
+            f"Comparing step `{drift.start_step}` → step `{drift.end_step}`:",
+            "",
+            "### Action Types",
+            "",
+            "| Action | Start | End | Delta | Range | Status |",
+            "|---|---:|---:|---:|---:|---|",
+        ]
+    )
+    for item in drift.action_trends:
+        lines.append(
+            f"| `{_esc(item.name)}` | {item.start_rate:.1%} | {item.end_rate:.1%} | "
+            f"{item.delta:+.1%} | {item.min_rate:.1%}–{item.max_rate:.1%} | {item.direction} |"
+        )
+
+    lines.extend(
+        [
+            "",
+            "### Error Tags",
+            "",
+            "| Error Tag | Start | End | Delta | Range | Status |",
+            "|---|---:|---:|---:|---:|---|",
+        ]
+    )
+    for item in drift.error_tag_trends:
+        lines.append(
+            f"| `{_esc(item.name)}` | {item.start_rate:.1%} | {item.end_rate:.1%} | "
+            f"{item.delta:+.1%} | {item.min_rate:.1%}–{item.max_rate:.1%} | {item.direction} |"
+        )
+
+    lines.extend(
+        [
+            "",
+            "## Response Length Drift",
+            "",
+            f"Token length split by `{drift.length_split_by}` (overall mean "
+            f"{drift.overall_start_mean:.1f} → {drift.overall_end_mean:.1f}, "
+            f"delta {drift.overall_mean_delta:+.1f}).",
+            "",
+            "| Step | Overall Mean | Overall Median | Pos Mean (n) | Pos Median | "
+            "Neg Mean (n) | Neg Median |",
+            "|---:|---:|---:|---:|---:|---:|---:|",
+        ]
+    )
+    for sm in report.step_metrics:
+        ls = sm.length_stats
+        lines.append(
+            f"| {sm.step} | {ls.overall_mean:.1f} | {ls.overall_median:.1f} | "
+            f"{_fmt_opt_float(ls.positive_mean)} ({ls.positive_count}) | "
+            f"{_fmt_opt_float(ls.positive_median)} | "
+            f"{_fmt_opt_float(ls.negative_mean)} ({ls.negative_count}) | "
+            f"{_fmt_opt_float(ls.negative_median)} |"
+        )
+
+    lines.extend(["", f"## Suspicious Hacking Casebook (Top {len(report.hacking_casebook)})", ""])
+    if report.hacking_casebook:
+        lines.extend(
+            [
+                "| Step | Prompt | Rewards | Adv | Eval | Tokens | Action / Error | "
+                "Reasons | Excerpt |",
+                "|---:|---|---|---:|---|---:|---|---|---|",
+            ]
+        )
+        for case in report.hacking_casebook:
+            eval_label = "N/A" if case.eval_success is None else str(case.eval_success)
+            reward_str = _fmt_rewards(case.task_reward, case.aux_rewards, case.total_reward)
+            reasons_str = ", ".join(case.reasons)
+            lines.append(
+                f"| {case.step} | `{_esc(case.prompt_id)}` | {_esc(reward_str)} | "
+                f"{case.advantage:+.3f} | {eval_label} | {case.completion_tokens} | "
+                f"`{_esc(case.action_type)}` / `{_esc(case.error_tag)}` | "
+                f"{_esc(reasons_str)} | {_esc(case.completion_excerpt)} |"
+            )
+    else:
+        lines.append("No suspicious hacking cases matched the configured criteria.")
+
+    lines.append("")
+    return "\n".join(lines)
+
+
+def write_report(
+    report: DiagnosticReport,
+    *,
+    md_path: str | Path | None = None,
+    json_path: str | Path | None = None,
+) -> str:
+    """Render Markdown report and optionally persist Markdown and/or JSON files."""
+    markdown = render_markdown_report(report)
+    if md_path is not None:
+        target = Path(md_path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(markdown, encoding="utf-8", newline="\n")
+    if json_path is not None:
+        target = Path(json_path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(report.to_json(indent=2), encoding="utf-8", newline="\n")
+    return markdown
