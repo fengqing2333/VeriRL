@@ -2,6 +2,23 @@
 
 All notable changes to `VeriRL` will be documented in this file.
 
+## [0.4.0] - 2026-12-30
+
+### Added
+- **Batched Rollout Sampler (`src/verirl/rollout/sampler.py`)**:
+  - Single-GPU left-padded batched generation with KV cache (`sample_group_rollouts`), explicit memory phase separation (`eval()`, `no_grad()`, CPU detachment, `torch.cuda.empty_cache()`), automatic `TrainingVerifier`/`HeldoutEvaluator` scoring, and standard `v0.1` `RolloutRecord` JSONL persistence (`append_rollouts`).
+- **2×2 Normalization Group Advantages & Zero-Variance Filtering (`src/verirl/algorithms/advantages.py`)**:
+  - `AdvantageConfig`, `GroupAdvantageOutput`, and `compute_group_advantages` supporting standard GRPO (`std_norm=True`), Dr.GRPO (`std_norm=False`), independent `length_norm` switch, and fine-grained `zero_var_filter` (`none | total | task`).
+- **KL Estimators & Discrete Gradient Verification (`src/verirl/algorithms/kl.py`, `scripts/verify_kl_gradients.py`)**:
+  - Pure-PyTorch `compute_kl_penalty` (`k1` and non-negative `k3` via `expm1`) and `compare_discrete_kl_gradients` verifying value unbiasedness (`k3`: `0.7182` vs exact `0.7188`, 5.4× lower std than `k1`) and backpropagation gradient alignment (`k3` pathwise matches reverse KL grad, `k3` full matches forward KL grad).
+- **Pure-PyTorch White-Box GRPO / Dr.GRPO (`src/verirl/algorithms/grpo.py`)**:
+  - Explicit three-policy separation (`Reference Policy`, frozen `Old Policy`, updated `Current Policy`), clipped PPO/GRPO surrogate loss with `inner_updates >= 1`, per-step `ratio` / `clip_frac` / `entropy_mean` / `kl_mean` / `effective_groups` logging, and automatic `v0.1` `rollouts.jsonl` output.
+- **Training Runner, CLI & 4070 Configs (`src/verirl/train_runner.py`, `src/verirl/cli.py`, `configs/`)**:
+  - Wired `verirl train --config <yaml>` supporting `algorithm: sft | dpo | grpo` and added RTX 4070 (12GB) YAML configs (`configs/sft_1.5b_4070.yaml`, `configs/dpo_1.5b_4070.yaml`, `configs/grpo_1.5b_4070.yaml`).
+  - Verified live RTX 4070 `Qwen/Qwen2.5-1.5B-Instruct` SFT → GRPO → `verirl diagnose` end-to-end loop (`4684.9 MiB` SFT / `4960.3 MiB` GRPO peak VRAM).
+- **Tests**:
+  - Added `tests/test_advantages.py`, `tests/test_kl.py`, `tests/test_sampler.py`, `tests/test_grpo.py`, and `verirl train` end-to-end CLI tests in `tests/test_cli.py` (120/120 tests passing).
+
 ## [0.3.0] - 2026-12-29
 
 ### Added

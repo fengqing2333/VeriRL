@@ -80,22 +80,22 @@
 
 ---
 
-## v0.4 — 纯 PyTorch 白盒 GRPO / Dr.GRPO 核 & KL 梯度验证
+## v0.4 — 纯 PyTorch 白盒 GRPO / Dr.GRPO 核 & KL 梯度验证 [已完成 — `v0.4.0`]
 
 **目标**：独立实现完整的白盒 GRPO 训练循环，把所有后训练高频面试底层细节做成可测、可观测的代码与日志。
 
 ### 范围与交付
-- `src/verirl/rollout/sampler.py`：单卡分批 Rollout（左填充批量生成 + KV Cache）、生成与反传显存阶段分离、自动落盘为 `v0.1` 标准 JSONL。
-- `src/verirl/algorithms/advantages.py`：支持标准 GRPO、Dr.GRPO 及独立拆解的 **2×2 归一化开关**（回复长度归一化 on/off × 组内标准差归一化 on/off）+ 细粒度零方差组过滤选项。
-- `src/verirl/algorithms/kl.py`：实现 $k_1$ / $k_3$ KL 估计器，并附带**小型离散分布精确 KL vs 采样估计梯度对照脚本**（直观厘清“数值无偏”与“反向传播梯度”的差异）。
-- `src/verirl/algorithms/grpo.py`：
+- [x] `src/verirl/rollout/sampler.py`：单卡分批 Rollout（左填充批量生成 + KV Cache）、生成与反传显存阶段分离、自动落盘为 `v0.1` 标准 JSONL。
+- [x] `src/verirl/algorithms/advantages.py`：支持标准 GRPO、Dr.GRPO 及独立拆解的 **2×2 归一化开关**（回复长度归一化 on/off × 组内标准差归一化 on/off）+ 细粒度零方差组过滤选项（`none` / `total` / `task`）。
+- [x] `src/verirl/algorithms/kl.py` & `scripts/verify_kl_gradients.py`：实现 $k_1$ / $k_3$ KL 估计器，并附带**小型离散分布精确 KL vs 采样估计梯度对照脚本**（直观厘清“数值无偏”与“反向传播梯度”的差异）。
+- [x] `src/verirl/algorithms/grpo.py` & `src/verirl/train_runner.py`：
   - 明确区分 `Reference Policy`、`Old Policy`、`Current Policy`；
   - 支持可配置 `inner_updates >= 1`，每步统计 `ratio` 分布、`clip_frac`、策略熵与 KL 散度；
-  - 接入 `verirl train --config <yaml>` CLI。
+  - 接入 `verirl train --config <yaml>` CLI 与 4070 12GB 示例配置（`configs/`）。
 
 ### 验收门禁
-- `inner_updates == 1` 时断言 `ratio == 1.0` 且 `clip_frac == 0.0`；`inner_updates > 1` 时验证真实 Clip 触发；
-- 本地 4070 稳定跑通 Qwen2.5-1.5B-Instruct 的 SFT → GRPO 闭环，且产出日志无缝通过 `verirl diagnose`。
+- [x] `inner_updates == 1` 时断言 `ratio == 1.0` 且 `clip_frac == 0.0`；`inner_updates > 1` 时验证真实 Clip 触发；
+- [x] 本地 4070 稳定跑通 Qwen2.5-1.5B-Instruct 的 SFT → GRPO 闭环（SFT 4684.9 MiB / GRPO 4960.3 MiB 峰值显存），且产出日志无缝通过 `verirl diagnose`。
 
 ---
 
