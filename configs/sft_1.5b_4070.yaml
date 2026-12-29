@@ -1,0 +1,46 @@
+# VeriRL v0.4 — White-Box Assistant-Only Masked SFT on RTX 4070 (12GB)
+# Verified safe footprint for Qwen2.5-1.5B-Instruct (BF16 + LoRA r=16 + GC).
+
+algorithm: sft
+seed: 42
+device: auto
+output_dir: runs/sft_1.5b_4070
+
+model:
+  name_or_path: Qwen/Qwen2.5-1.5B-Instruct
+  dtype: bfloat16
+  gradient_checkpointing: true
+  lora:
+    enabled: true
+    r: 16
+    alpha: 32
+    dropout: 0.0
+    target_modules:
+      - q_proj
+      - k_proj
+      - v_proj
+      - o_proj
+      - gate_proj
+      - up_proj
+      - down_proj
+
+data:
+  source: tool_use_generated
+  split: train
+  num_groups: 60
+  include_counterfactuals: true
+  seed: 42
+
+training:
+  learning_rate: 2.0e-4
+  weight_decay: 0.0
+  num_epochs: 2
+  batch_size: 2
+  grad_accum_steps: 4
+  max_grad_norm: 1.0
+  lr_scheduler: cosine
+  warmup_ratio: 0.05
+  max_seq_len: 512
+  left_pad_prompts: false
+  bf16: true
+  shuffle: true

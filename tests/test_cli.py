@@ -201,3 +201,105 @@ def test_cli_eval_then_diagnose_end_to_end(tmp_path: Path) -> None:
     assert "verifier_eval_mismatch" in diag_text
 
 
+def test_cli_train_sft_then_grpo_then_diagnose_on_cpu(tmp_path: Path) -> None:
+    sft_dir = tmp_path / "sft_out"
+    grpo_dir = tmp_path / "grpo_out"
+    sft_cfg = tmp_path / "sft.yaml"
+    grpo_cfg = tmp_path / "grpo.yaml"
+    diag_md = tmp_path / "grpo_diag.md"
+
+    sft_cfg.write_text(
+        "\n".join(
+            [
+                "algorithm: sft",
+                "seed: 7",
+                "device: cpu",
+                f"output_dir: {sft_dir.as_posix()}",
+                "model:",
+                "  name_or_path: tiny",
+                "  tiny:",
+                "    hidden_size: 32",
+                "    num_heads: 4",
+                "    num_layers: 1",
+                "    max_seq_len: 512",
+                "data:",
+                "  source: tool_use_generated",
+                "  split: train",
+                "  num_groups: 2",
+                "  include_counterfactuals: false",
+                "  max_examples: 4",
+                "training:",
+                "  learning_rate: 1.0e-3",
+                "  num_epochs: 1",
+                "  max_steps: 2",
+                "  batch_size: 2",
+                "  max_seq_len: 128",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    assert main(["train", "--config", str(sft_cfg)]) == 0
+    assert (sft_dir / "model.pt").exists()
+    assert (sft_dir / "train_summary.json").exists()
+
+    grpo_cfg.write_text(
+        "\n".join(
+            [
+                "algorithm: grpo",
+                "seed: 7",
+                "device: cpu",
+                f"output_dir: {grpo_dir.as_posix()}",
+                "model:",
+                "  name_or_path: tiny",
+                f"  sft_adapter_path: {sft_dir.as_posix()}",
+                "  tiny:",
+                "    hidden_size: 32",
+                "    num_heads: 4",
+                "    num_layers: 1",
+                "    max_seq_len: 512",
+                "data:",
+                "  source: tool_use_generated",
+                "  split: train",
+                "  num_groups: 2",
+                "  include_counterfactuals: false",
+                "  max_examples: 4",
+                "verifier:",
+                "  task: tool_use",
+                "  recipe: R2",
+                "  attach_evaluator: true",
+                "training:",
+                "  num_steps: 2",
+                "  prompts_per_step: 2",
+                "  num_generations: 2",
+                "  generation_batch_size: 4",
+                "  train_micro_batch_size: 2",
+                "  inner_updates: 1",
+                "  learning_rate: 1.0e-3",
+                "  max_new_tokens: 8",
+                "  max_prompt_tokens: 64",
+                "  save_checkpoint: false",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    assert main(["train", "--config", str(grpo_cfg)]) == 0
+    rollouts_path = grpo_dir / "rollouts.jsonl"
+    assert rollouts_path.exists()
+    assert (grpo_dir / "train_summary.json").exists()
+
+    grpo_summary = json.loads((grpo_dir / "train_summary.json").read_text(encoding="utf-8"))
+    assert grpo_summary["algorithm"] == "grpo"
+    assert grpo_summary["total_steps"] == 2
+    assert grpo_summary["total_rollouts"] == 8
+
+    assert main(["diagnose", str(rollouts_path), "--out", str(diag_md)]) == 0
+    assert "# VeriRL Diagnostic Report" in diag_md.read_text(encoding="utf-8")
+
+
+def test_cli_train_bad_config_returns_nonzero(tmp_path: Path) -> None:
+    bad_cfg = tmp_path / "bad.yaml"
+    bad_cfg.write_text("algorithm: nonexistent\n", encoding="utf-8")
+    assert main(["train", "--config", str(bad_cfg)]) == 1
+    assert main(["train", "--config", str(tmp_path / "missing.yaml")]) == 1
+
+

@@ -1,4 +1,4 @@
-"""Core white-box post-training algorithms (SFT, DPO, Reference Policy management).
+"""Core white-box post-training algorithms (SFT, DPO, GRPO, KL, Reference Policy).
 
 Torch-dependent modules are imported lazily so CPU-only CLI commands never fail
 when optional ``train`` dependencies are absent.
@@ -46,12 +46,48 @@ _DPO_EXPORTS = frozenset(
     }
 )
 
+_ADVANTAGE_EXPORTS = frozenset(
+    {
+        "AdvantageConfig",
+        "GroupAdvantageOutput",
+        "VALID_ZERO_VAR_FILTERS",
+        "compute_group_advantages",
+    }
+)
+
+_KL_EXPORTS = frozenset(
+    {
+        "DiscreteKLGradientComparison",
+        "VALID_KL_ESTIMATORS",
+        "compare_discrete_kl_gradients",
+        "compute_kl_penalty",
+    }
+)
+
+_GRPO_EXPORTS = frozenset(
+    {
+        "GRPOConfig",
+        "GRPOLossOutput",
+        "GRPOStepMetrics",
+        "GRPOTrainResult",
+        "compute_grpo_loss",
+        "train_grpo",
+    }
+)
+
 __all__ = [
+    "AdvantageConfig",
     "DPOConfig",
     "DPOLossOutput",
     "DPOTrainResult",
+    "DiscreteKLGradientComparison",
     "DualAdapterReferenceManager",
     "FrozenModelReferenceManager",
+    "GRPOConfig",
+    "GRPOLossOutput",
+    "GRPOStepMetrics",
+    "GRPOTrainResult",
+    "GroupAdvantageOutput",
     "MergedSFTReferenceManager",
     "PreferencePair",
     "SFTConfig",
@@ -59,20 +95,33 @@ __all__ = [
     "SFTLossOutput",
     "SFTTrainResult",
     "TokenizedPreferencePair",
+    "VALID_KL_ESTIMATORS",
     "VALID_LR_SCHEDULERS",
+    "VALID_ZERO_VAR_FILTERS",
     "build_lr_scheduler",
     "build_preference_pairs_from_rollouts",
+    "compare_discrete_kl_gradients",
     "compute_dpo_loss",
+    "compute_group_advantages",
+    "compute_grpo_loss",
+    "compute_kl_penalty",
     "compute_masked_sft_loss",
     "merge_sft_lora_and_init_rl_lora",
     "reference_policy_context",
     "setup_dual_adapter_policy",
     "train_dpo_on_pairs",
+    "train_grpo",
     "train_online_dpo",
     "train_sft",
 ]
 
 if TYPE_CHECKING:
+    from verirl.algorithms.advantages import (
+        VALID_ZERO_VAR_FILTERS,
+        AdvantageConfig,
+        GroupAdvantageOutput,
+        compute_group_advantages,
+    )
     from verirl.algorithms.dpo import (
         DPOConfig,
         DPOLossOutput,
@@ -83,6 +132,20 @@ if TYPE_CHECKING:
         compute_dpo_loss,
         train_dpo_on_pairs,
         train_online_dpo,
+    )
+    from verirl.algorithms.grpo import (
+        GRPOConfig,
+        GRPOLossOutput,
+        GRPOStepMetrics,
+        GRPOTrainResult,
+        compute_grpo_loss,
+        train_grpo,
+    )
+    from verirl.algorithms.kl import (
+        VALID_KL_ESTIMATORS,
+        DiscreteKLGradientComparison,
+        compare_discrete_kl_gradients,
+        compute_kl_penalty,
     )
     from verirl.algorithms.reference import (
         DualAdapterReferenceManager,
@@ -111,6 +174,12 @@ def __getattr__(name: str) -> Any:
         module_name = "verirl.algorithms.sft"
     elif name in _DPO_EXPORTS:
         module_name = "verirl.algorithms.dpo"
+    elif name in _ADVANTAGE_EXPORTS:
+        module_name = "verirl.algorithms.advantages"
+    elif name in _KL_EXPORTS:
+        module_name = "verirl.algorithms.kl"
+    elif name in _GRPO_EXPORTS:
+        module_name = "verirl.algorithms.grpo"
     else:
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 

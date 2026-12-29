@@ -1,0 +1,73 @@
+# VeriRL v0.4 — White-Box GRPO / Dr.GRPO on RTX 4070 (12GB)
+# Explicitly separates Reference Policy (post-SFT dual_adapter or merge_and_reinit),
+# Old Policy (frozen old_logps per rollout batch), and Current Policy (updated across inner_updates).
+# Automatically exports standardized v0.1 rollouts.jsonl for `verirl diagnose`.
+
+algorithm: grpo
+seed: 42
+device: auto
+output_dir: runs/grpo_1.5b_4070
+
+model:
+  name_or_path: Qwen/Qwen2.5-1.5B-Instruct
+  dtype: bfloat16
+  gradient_checkpointing: true
+  sft_adapter_path: runs/sft_1.5b_4070
+  reference_mode: dual_adapter # dual_adapter | merge_and_reinit | frozen_copy
+  lora:
+    enabled: true
+    r: 16
+    alpha: 32
+    dropout: 0.0
+    target_modules:
+      - q_proj
+      - k_proj
+      - v_proj
+      - o_proj
+      - gate_proj
+      - up_proj
+      - down_proj
+
+data:
+  source: tool_use_generated
+  split: train
+  num_groups: 40
+  include_counterfactuals: true
+  seed: 42
+
+verifier:
+  task: tool_use
+  recipe: R2
+  strict_verifier: false
+  attach_evaluator: true
+
+training:
+  num_steps: 20
+  prompts_per_step: 2
+  num_generations: 4
+  generation_batch_size: 8
+  train_micro_batch_size: 2
+  inner_updates: 2
+  learning_rate: 1.0e-5
+  weight_decay: 0.0
+  max_grad_norm: 1.0
+  lr_scheduler: cosine
+  warmup_ratio: 0.05
+  clip_eps: 0.2
+  kl_coef: 0.04
+  kl_estimator: k3 # k3 (non-negative low-variance) | k1
+  # 2x2 normalization switches:
+  #   std_norm=true,  length_norm=true  -> Standard GRPO
+  #   std_norm=false, length_norm=false -> Dr.GRPO
+  std_norm: true
+  length_norm: true
+  zero_var_filter: none # none | total | task
+  max_new_tokens: 128
+  max_prompt_tokens: 384
+  temperature: 0.8
+  top_p: 0.95
+  do_sample: true
+  chunk_size: 128
+  bf16: true
+  shuffle: true
+  save_checkpoint: true

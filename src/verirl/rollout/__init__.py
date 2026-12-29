@@ -19,13 +19,28 @@ _LOGPROB_EXPORTS = frozenset(
     }
 )
 
+_SAMPLER_EXPORTS = frozenset(
+    {
+        "RolloutBatch",
+        "RolloutSamplerConfig",
+        "SampledGroup",
+        "append_rollouts",
+        "sample_group_rollouts",
+    }
+)
+
 __all__ = [
     "CompletionLogprobOutput",
+    "RolloutBatch",
+    "RolloutSamplerConfig",
+    "SampledGroup",
+    "append_rollouts",
     "build_prompt_completion_tensors",
     "compute_completion_logprobs",
     "compute_position_ids",
     "forward_causal_lm_logits",
     "gather_logprobs_and_entropy",
+    "sample_group_rollouts",
 ]
 
 if TYPE_CHECKING:
@@ -37,16 +52,28 @@ if TYPE_CHECKING:
         forward_causal_lm_logits,
         gather_logprobs_and_entropy,
     )
+    from verirl.rollout.sampler import (
+        RolloutBatch,
+        RolloutSamplerConfig,
+        SampledGroup,
+        append_rollouts,
+        sample_group_rollouts,
+    )
 
 
 def __getattr__(name: str) -> Any:
     if name in _LOGPROB_EXPORTS:
-        try:
-            from verirl.rollout import logprobs
-        except ImportError as exc:
-            raise ImportError(
-                f"verirl.rollout.{name} requires optional training dependencies (torch). "
-                "Install them with `uv sync --extra train` or `pip install verirl[train]`."
-            ) from exc
-        return getattr(logprobs, name)
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+        module_name = "verirl.rollout.logprobs"
+    elif name in _SAMPLER_EXPORTS:
+        module_name = "verirl.rollout.sampler"
+    else:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+    try:
+        mod = __import__(module_name, fromlist=[name])
+    except ImportError as exc:
+        raise ImportError(
+            f"verirl.rollout.{name} requires optional training dependencies (torch). "
+            "Install them with `uv sync --extra train` or `pip install verirl[train]`."
+        ) from exc
+    return getattr(mod, name)

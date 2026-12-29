@@ -217,6 +217,39 @@ def _cmd_eval(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_train(args: argparse.Namespace) -> int:
+    try:
+        from verirl.train_runner import run_training_from_config
+
+        summary = run_training_from_config(args.config)
+    except (
+        FileNotFoundError,
+        ImportError,
+        KeyError,
+        RolloutValidationError,
+        ValueError,
+        TypeError,
+        yaml.YAMLError,
+    ) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+
+    algo = summary.get("algorithm", "unknown")
+    steps = summary.get("total_steps", 0)
+    out_dir = summary.get("output_dir", "")
+    elapsed = summary.get("elapsed_sec", 0.0)
+    extra = ""
+    if "peak_vram_mib" in summary:
+        extra += f" | peak_vram={summary['peak_vram_mib']:.1f} MiB"
+    if summary.get("rollouts_path"):
+        extra += f" | rollouts={summary['rollouts_path']}"
+    print(
+        f"Completed {algo.upper()} training: steps={steps}, elapsed={elapsed:.2f}s"
+        f"{extra} -> {out_dir}"
+    )
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -233,6 +266,9 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.command == "eval":
         return _cmd_eval(args)
+
+    if args.command == "train":
+        return _cmd_train(args)
 
     raise NotImplementedError(
         f"Command '{args.command}' is scheduled in docs/ROADMAP.md and not implemented yet."

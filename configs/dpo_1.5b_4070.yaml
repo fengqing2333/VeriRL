@@ -1,0 +1,64 @@
+# VeriRL v0.4 — White-Box Online DPO on RTX 4070 (12GB)
+# Starts from the trained SFT LoRA checkpoint and uses Dual-Adapter Reference Policy
+# so pi_ref == exact post-SFT policy (never unmerged pre-SFT base).
+
+algorithm: dpo
+seed: 42
+device: auto
+output_dir: runs/dpo_1.5b_4070
+
+model:
+  name_or_path: Qwen/Qwen2.5-1.5B-Instruct
+  dtype: bfloat16
+  gradient_checkpointing: true
+  sft_adapter_path: runs/sft_1.5b_4070
+  reference_mode: dual_adapter # dual_adapter | merge_and_reinit | frozen_copy
+  lora:
+    enabled: true
+    r: 16
+    alpha: 32
+    dropout: 0.0
+    target_modules:
+      - q_proj
+      - k_proj
+      - v_proj
+      - o_proj
+      - gate_proj
+      - up_proj
+      - down_proj
+
+data:
+  source: tool_use_generated
+  split: train
+  num_groups: 40
+  include_counterfactuals: true
+  seed: 42
+
+verifier:
+  task: tool_use
+  recipe: R2
+  strict_verifier: false
+  attach_evaluator: true
+
+training:
+  beta: 0.1
+  length_normalize: false
+  min_reward_margin: 0.2
+  max_pairs_per_prompt: 1
+  learning_rate: 5.0e-5
+  weight_decay: 0.0
+  num_iterations: 3
+  num_epochs_per_iter: 1
+  num_generations: 4
+  batch_size: 2
+  grad_accum_steps: 2
+  max_grad_norm: 1.0
+  lr_scheduler: cosine
+  warmup_ratio: 0.05
+  max_new_tokens: 128
+  temperature: 0.8
+  top_p: 0.95
+  left_pad_prompts: true
+  chunk_size: 128
+  bf16: true
+  shuffle: true
