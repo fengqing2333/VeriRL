@@ -2,6 +2,24 @@
 
 All notable changes to `VeriRL` will be documented in this file.
 
+## [0.3.0] - 2026-12-29
+
+### Added
+- **Pure-PyTorch Logprob Alignment (`src/verirl/rollout/logprobs.py`)**:
+  - `build_prompt_completion_tensors`, `compute_position_ids`, `forward_causal_lm_logits`, `gather_logprobs_and_entropy` (optional chunked float32 log-softmax + entropy), and `compute_completion_logprobs` with exact left-padding invariance and zero off-by-one shift errors.
+- **Explicit Post-SFT Reference Policy Management (`src/verirl/algorithms/reference.py`)**:
+  - `merge_sft_lora_and_init_rl_lora` (`MergedSFTReferenceManager`) using `merge_and_unload()` so the frozen base weights equal the post-SFT policy before attaching a fresh RL LoRA adapter.
+  - `setup_dual_adapter_policy` (`DualAdapterReferenceManager` + `reference_policy_context`) and `FrozenModelReferenceManager`, preventing accidental fallback to raw pre-SFT base weights via `disable_adapter()`.
+- **Pure-PyTorch White-Box SFT & Online DPO (`src/verirl/algorithms/sft.py`, `src/verirl/algorithms/dpo.py`)**:
+  - Assistant-only Masked Cross-Entropy (`compute_masked_sft_loss`) with exact macro-batch valid-token normalized gradient accumulation, LR scheduling, and checkpoint export (`train_sft`).
+  - Hand-written DPO loss (`compute_dpo_loss`) with reward margin & accuracy metrics, on-policy preference pair builder (`build_preference_pairs_from_rollouts`), and `train_online_dpo` loop.
+- **Deterministic Tool-Use Tri-State Dataset Generator (`src/verirl/data/tool_use_gen.py`, `scripts/generate_tool_use_data.py`)**:
+  - Seeded bilingual (EN/ZH) tri-state (`call`/`clarify`/`refuse`) generator with strictly disjoint in-domain (`train`/`val`) vs OOD (`ood_test`) schemas, distractor literals, counterfactual pairs, and 100% evaluator-verified `gold_completion` targets.
+- **RTX 4070 (12GB) Memory & Throughput Benchmark (`scripts/bench_4070.py`)**:
+  - Measured `Qwen/Qwen2.5-1.5B-Instruct` (BF16 + LoRA `r=16` + Gradient Checkpointing): SFT `4x512` at `7502.7 MiB` alloc (`0.6464 s/step`, `3168.3 tok/s`), `2x1024` at `7506.7 MiB` alloc (`0.6631 s/step`), Online DPO (`2x4` gens, `256+128` tokens) at `6593.7 MiB` alloc (`6.9938 s/step`).
+- **Tests**:
+  - Added `tests/test_logprobs.py`, `tests/test_sft.py`, `tests/test_dpo.py`, `tests/test_tool_use_data.py`, and CPU-only tiny LM fixture `tests/_tiny_lm.py` (104/104 tests passing).
+
 ## [0.2.0] - 2026-12-29
 
 ### Added

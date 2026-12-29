@@ -62,20 +62,21 @@
 
 ---
 
-## v0.3 — 纯 PyTorch 白盒监督与偏好核（SFT + Online DPO）
+## v0.3 — 纯 PyTorch 白盒监督与偏好核（SFT + Online DPO）[已完成 — `v0.3.0`]
 
 **目标**：落地干净、可验证梯度的白盒训练基础设施，并打通本地 RTX 4070（12GB）的显存与速度基线。
 
 ### 范围与交付
-- `src/verirl/rollout/logprobs.py`：精确处理 prompt/completion 拼接、left-padding 偏移、shift logits 与 completion-only mask，保证 logprob 计算零错位。
-- `src/verirl/algorithms/sft.py`：Assistant-only Masked Cross-Entropy、梯度累积与有效 token 归一化。
-- `src/verirl/algorithms/dpo.py`：手写 DPO Loss + On-policy 采样配对（从当前策略生成多条回复，经 Verifier 打分后按显著分差构造 Chosen/Rejected）。
-- **Reference Policy 规范管理**：提供显式 `merge_and_unload()` 合并 SFT LoRA 后再初始化 RL LoRA 的标准流程（或冻结 SFT Adapter + 可训练 Policy Adapter 双适配器方案），确保 Reference Policy 精确等于 SFT 后策略而非原始基座。
-- `scripts/bench_4070.py`：实测 Qwen2.5-1.5B-Instruct（BF16 + LoRA r=16 + Grad Checkpointing）在 4070 12GB 上的显存峰值与步时。
+- [x] `src/verirl/rollout/logprobs.py`：精确处理 prompt/completion 拼接、left-padding 偏移、shift logits 与 completion-only mask，保证 logprob 计算零错位。
+- [x] `src/verirl/algorithms/sft.py`：Assistant-only Masked Cross-Entropy、梯度累积与有效 token 归一化。
+- [x] `src/verirl/algorithms/dpo.py`：手写 DPO Loss + On-policy 采样配对（从当前策略生成多条回复，经 Verifier 打分后按显著分差构造 Chosen/Rejected）。
+- [x] **Reference Policy 规范管理**（`src/verirl/algorithms/reference.py`）：提供显式 `merge_and_unload()` 合并 SFT LoRA 后再初始化 RL LoRA 的标准流程与冻结 SFT Adapter + 可训练 Policy Adapter 双适配器方案，确保 Reference Policy 精确等于 SFT 后策略而非原始基座。
+- [x] `src/verirl/data/tool_use_gen.py` & `scripts/generate_tool_use_data.py`：确定性中英文三态 Tool-Use 训练/验证/OOD 数据生成器（域内外 schema 与参数名严格不相交）。
+- [x] `scripts/bench_4070.py`：实测 Qwen2.5-1.5B-Instruct（BF16 + LoRA r=16 + Grad Checkpointing）在 4070 12GB 上的显存峰值与步时。
 
 ### 验收门禁
-- 单元测试：20 条玩具样本的 SFT / DPO 过拟合测试与参考公式数值对齐（误差 $< 10^{-5}$）；
-- 实测记录本地 4070 的显存上限、最大安全 batch 与耗时。
+- [x] 单元测试：20 条玩具样本的 SFT / DPO 过拟合测试与参考公式数值对齐（误差 $< 10^{-5}$）；
+- [x] 实测记录本地 4070 的显存上限、最大安全 batch 与耗时（SFT `4×512`: 7502.7 MiB / 0.6464 s；`2×1024`: 7506.7 MiB / 0.6631 s；Online DPO `2×4` 生成: 6593.7 MiB / 6.9938 s）。
 
 ---
 
