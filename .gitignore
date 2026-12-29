@@ -1,8 +1,29 @@
+# Local private notes, agent instructions, and handoffs (NEVER commit)
+AGENTS.md
+CLAUDE.md
 .local/
 *.local.md
+*.private.*
+
+# Secrets, credentials, and machine-specific environment files
 .env
 .env.*
 !.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.secret
+*.secrets
+secrets.json
+secrets.yaml
+secrets.yml
+*.token
+*.tokens
+.tokens
+*.credentials
+
+# Python / tooling environments & caches
 .venv/
 venv/
 __pycache__/
@@ -16,6 +37,8 @@ __pycache__/
 build/
 dist/
 *.egg-info/
+
+# Local models, raw data, databases, and training/eval outputs
 models/
 weights/
 runs/
@@ -28,11 +51,13 @@ checkpoint-*/
 data/raw/
 data/private/
 data/processed/
+*.log
+*.sqlite
+*.sqlite3
+*.sqlite3-*
 *.safetensors
 *.bin
 *.pt
 *.pth
 *.ckpt
 *.gguf
-*.pem
-*.key

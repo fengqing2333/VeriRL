@@ -46,7 +46,7 @@
 
 ## v0.2 — 可插拔 Verifier 协议 & 强弱双评测架构（Tool-Use 插件）
 
-**目标**：建立「Training Verifier（训练给分）」与「Held-out Evaluator（独立判真）」分离的插件架构，承接 ToolFit 已发现的真实三态决策痛点。
+**目标**：建立「Training Verifier（训练给分）」与「Held-out Evaluator（独立判真）」分离的插件架构，切入结构化工具调用场景中真实存在的三态决策痛点（在抑制缺参误调用的同时，避免模型滑向完整请求过度追问与懒惰拒答）。
 
 ### 范围与交付
 - `src/verirl/verifiers/base.py`：统一 `TrainingVerifier`（返回分项 reward + `action_type` + `error_tag`）与 `HeldoutEvaluator`（返回端到端真值与行为分类指标：Correct Call、False Call、Over-Clarification、False Refusal、Group Success）。
