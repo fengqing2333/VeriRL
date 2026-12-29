@@ -119,14 +119,13 @@
 
 ---
 
-## v1.0 — 跨任务扩展（Text-to-SQL 双库验证插件）与正式发布
+## v1.0 — 跨任务扩展（Text-to-SQL 双库验证插件）与正式发布 [已完成 — `v1.0.0`]
 
 **目标**：验证 `VeriRL` 的通用插件化能力，完成开源级打磨并发布 `v1.0.0`。
 
 ### 范围与交付
-- `src/verirl/verifiers/text_to_sql.py`：
-  - 基于内存 SQLite 实现第二个可插拔任务；
-  - **弱 Training Verifier**（单数据库执行对比结果集）vs **强 Held-out Evaluator**（多分布变异数据库执行，抓出“逻辑错误但在单库偶然命中”的伪正确 SQL）；
-  - 复验 `verirl diagnose` 与分项优势机制在跨任务场景下的表现。
-- 开源工程打磨：完善中/英 README、快速上手教程、`TRL` 集成示例、完整 `pytest` + `ruff` CI 检查。
-- 同步沉淀个人源码掌控验收记录（确认每个核心算法文件均达到独立复现与白板口述水平）。
+- [x] `src/verirl/verifiers/text_to_sql.py`：
+  - 基于内存 SQLite 实现第二个可插拔任务（含只读 authorizer 与 DDL/DML/PRAGMA 安全拦截）；
+  - **弱 Training Verifier**（单数据库执行对比结果集）vs **强 Held-out Evaluator**（多分布变异数据库执行，抓出 `false_positive_single_db` 伪正确 SQL）；
+  - 复验 `verirl eval --task text_to_sql` → `verirl diagnose` 与分项优势机制在跨任务场景下的表现（附 `examples/text_to_sql_*.jsonl` 合成示例）。
+- [x] 开源工程打磨：完善 `README.md`（三层架构、5 条 CLI 快速上手、RTX 4070 实证摘要、`TRL` `VeriRLTRLCallback` 集成示例）、完整 `pytest`（含 `torch` 可选隔离）+ `ruff` 纯 CPU GitHub Actions CI（`.github/workflows/ci.yml`），正式发布 `v1.0.0`。

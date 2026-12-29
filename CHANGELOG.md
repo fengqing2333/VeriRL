@@ -2,6 +2,20 @@
 
 All notable changes to `VeriRL` will be documented in this file.
 
+## [1.0.0] - 2026-12-30
+
+### Added
+- **Text-to-SQL Second Verifier/Evaluator Plugin (`src/verirl/verifiers/text_to_sql.py`)**:
+  - Built on stdlib in-memory `sqlite3` with read-only authorizer and DDL/DML/PRAGMA safety rejection (`unsafe_sql`).
+  - `TextToSQLVerifier` (weak single-DB execution matching `train_db_sql` with `R0`/`R1`/`R2`/`R3` recipes and `strict_verifier` toggle) vs. `TextToSQLHeldoutEvaluator` (multi-DB mutated execution across `eval_dbs_sql` catching `false_positive_single_db` shortcuts such as hardcoded literals, missing `DISTINCT`, `NULL`/empty-table edge cases, and wrong predicates).
+  - Bundled synthetic demo datasets (`examples/text_to_sql_tasks.jsonl`, `examples/text_to_sql_predictions_demo.jsonl`, marked `metadata.synthetic = true`) verifying `verirl eval --task text_to_sql` → `verirl diagnose` and cross-task `Correctness-Aware Group Advantage` transfer.
+- **CPU-Only GitHub Actions CI (`.github/workflows/ci.yml`) & `torch`-Optional Test Hygiene**:
+  - Added pure-CPU CI workflow (`uv sync --dev`, `uv run ruff check .`, `uv run pytest -v` on Python 3.11) and `pytest.importorskip("torch"|"peft")` guards across training test modules so CPU-only environments pass cleanly without CUDA dependencies.
+- **Open-Source Release Polish (`README.md`)**:
+  - Updated `README.md` with 3-layer architecture overview, full 5-CLI quickstart (`diagnose` / `convert` / `eval` / `train` / `compare`), `TRL` `VeriRLTRLCallback` integration snippet, and real RTX 4070 benchmark & Experiments 1–3 highlights.
+- **Tests**:
+  - Added `tests/test_text_to_sql.py` and end-to-end Text-to-SQL CLI tests in `tests/test_cli.py` (158/158 tests passing with `--extra train`; 124 passed / 10 skipped on pure CPU).
+
 ## [0.5.0] - 2026-12-30
 
 ### Added
