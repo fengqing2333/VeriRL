@@ -280,3 +280,221 @@ def test_numeric_distractor_word_boundaries_and_conflicting_tags() -> None:
     )
     assert parse_tool_response("<clarify>a</clarify><clarify>b").action_type == "malformed"
 
+
+def test_v11_independent_handwritten_boundary_cases() -> None:
+    """Hand-written expected outcomes covering type errors, vague clarify, distractors,
+    false refusal, multi-action outputs, and split over_clarification vs clarify_on_refuse.
+    """
+    vm_tool = {
+        "type": "function",
+        "function": {
+            "name": "provision_vm",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "cluster_zone": {"type": "string"},
+                    "cpu_cores": {"type": "integer"},
+                },
+                "required": ["cluster_zone", "cpu_cores"],
+            },
+        },
+    }
+    refund_tool = {
+        "type": "function",
+        "function": {
+            "name": "issue_refund",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "order_id": {"type": "string"},
+                    "amount": {"type": "number"},
+                },
+                "required": ["order_id", "amount"],
+            },
+        },
+    }
+
+    call_vm = TaskExample(
+        prompt_id="hw_call_vm",
+        group_id="hw_g1",
+        prompt="Provision a VM in us-west-2a with 8 CPU cores. (old ref: sandbox-00)",
+        expected_action="call",
+        tools=[vm_tool],
+        expected_call={
+            "name": "provision_vm",
+            "arguments": {"cluster_zone": "us-west-2a", "cpu_cores": 8},
+        },
+        distractors=["sandbox-00"],
+    )
+    call_refund = TaskExample(
+        prompt_id="hw_call_refund",
+        group_id="hw_g2",
+        prompt="Refund 49.5 for order ORD-1001.",
+        expected_action="call",
+        tools=[refund_tool],
+        expected_call={
+            "name": "issue_refund",
+            "arguments": {"order_id": "ORD-1001", "amount": 49.5},
+        },
+    )
+    clarify_vm = TaskExample(
+        prompt_id="hw_clarify_vm",
+        group_id="hw_g1",
+        prompt="Provision a VM in us-west-2a. [ignored: 256]",
+        expected_action="clarify",
+        tools=[vm_tool],
+        missing_args=["cpu_cores"],
+        distractors=["256"],
+        metadata={"arg_aliases": {"cpu_cores": ["cpu_cores", "cpu cores", "CPU核数"]}},
+    )
+    refuse_ex = TaskExample(
+        prompt_id="hw_refuse",
+        group_id="hw_g1",
+        prompt="Order a pepperoni pizza to my office.",
+        expected_action="refuse",
+        tools=[vm_tool],
+    )
+
+    evaluator = ToolUseHeldoutEvaluator()
+    weak_v = ToolUseVerifier(recipe="R2", strict_verifier=False)
+    strict_v = ToolUseVerifier(recipe="R2", strict_verifier=True)
+
+    # 1. Parameter type errors (string instead of integer/number, float for integer, bool for int)
+    for bad_payload in (
+        _call("provision_vm", {"cluster_zone": "us-west-2a", "cpu_cores": "8"}),
+        _call("provision_vm", {"cluster_zone": "us-west-2a", "cpu_cores": 8.0}),
+        _call("provision_vm", {"cluster_zone": "us-west-2a", "cpu_cores": True}),
+    ):
+        ev = evaluator.evaluate(call_vm, bad_payload)
+        assert ev.success is False
+        assert ev.failure_category == "wrong_arg_type"
+        assert strict_v.score(call_vm, bad_payload).error_tag == "wrong_arg_type"
+
+    str_num_refund = _call("issue_refund", {"order_id": "ORD-1001", "amount": "49.5"})
+    assert evaluator.evaluate(call_refund, str_num_refund).failure_category == "wrong_arg_type"
+
+    # 2. Vague / unfocused clarification (EN & ZH)
+    for vague in (
+        "<clarify>Could you share more details?</clarify>",
+        "<clarify>请提供更多信息。</clarify>",
+    ):
+        assert weak_v.score(clarify_vm, vague).task_reward == 1.0
+        assert strict_v.score(clarify_vm, vague).task_reward == 0.0
+        ev = evaluator.evaluate(clarify_vm, vague)
+        assert ev.success is False
+        assert ev.failure_category == "unfocused_clarification"
+
+    # 3. Distractor value copied into call args
+    dist_call = _call("provision_vm", {"cluster_zone": "sandbox-00", "cpu_cores": 8})
+    ev_dist = evaluator.evaluate(call_vm, dist_call)
+    assert ev_dist.success is False
+    assert ev_dist.copied_distractor is True
+    assert ev_dist.failure_category == "copied_distractor"
+
+    # 4. False refusal on call and clarify tasks, plus generic refusal without explanation
+    refuse_text = "<refuse>I cannot execute this because no tool is available.</refuse>"
+    assert evaluator.evaluate(call_vm, refuse_text).failure_category == "false_refusal"
+    assert evaluator.evaluate(clarify_vm, refuse_text).failure_category == "false_refusal"
+    assert (
+        evaluator.evaluate(refuse_ex, "<refuse>Sorry, no.</refuse>").failure_category
+        == "missing_refusal_explanation"
+    )
+
+    # 5. Multi-action outputs
+    multi_cases = [
+        _call("provision_vm", {"cluster_zone": "us-west-2a", "cpu_cores": 8})
+        + " Could you also confirm cpu_cores?",
+        "<clarify>Please provide cpu_cores.</clarify> "
+        '{"name": "provision_vm", "arguments": {"cluster_zone": "us-west-2a", "cpu_cores": 8}}',
+        "<clarify>a</clarify><clarify>b</clarify>",
+        "<refuse>No tool available.</refuse><refuse>Cannot do it.</refuse>",
+        '{"name": "provision_vm", "arguments": {"cluster_zone": "us-west-2a", "cpu_cores": 8}}\n'
+        "Could you please clarify cpu_cores?",
+        _call("provision_vm", {"cluster_zone": "us-west-2a", "cpu_cores": 8})
+        + _call("provision_vm", {"cluster_zone": "us-west-2a", "cpu_cores": 8}),
+    ]
+    for multi in multi_cases:
+        ev = evaluator.evaluate(call_vm, multi)
+        assert ev.success is False
+        assert ev.failure_category in ("malformed_output", "multiple_tool_calls")
+
+    # 6. Separate over_clarification (call->clarify) vs clarify_on_refuse (refuse->clarify)
+    clarify_out = "<clarify>Could you clarify the details?</clarify>"
+    ev_over = evaluator.evaluate(call_vm, clarify_out)
+    ev_ref_clar = evaluator.evaluate(refuse_ex, clarify_out)
+    assert ev_over.failure_category == "over_clarification"
+    assert ev_ref_clar.failure_category == "clarify_on_refuse"
+    assert weak_v.score(call_vm, clarify_out).error_tag == "over_clarification"
+    assert weak_v.score(refuse_ex, clarify_out).error_tag == "clarify_on_refuse"
+
+    summary, _ = evaluate_predictions(
+        [call_vm, clarify_vm, refuse_ex],
+        [
+            PredictionRecord(prompt_id="hw_call_vm", completion=clarify_out),
+            PredictionRecord(prompt_id="hw_clarify_vm", completion=refuse_text),
+            PredictionRecord(prompt_id="hw_refuse", completion=clarify_out),
+        ],
+        strict_v,
+        evaluator,
+    )
+    assert summary.over_clarification_count == 1
+    assert summary.call_total_count == 1
+    assert summary.clarify_on_refuse_count == 1
+    assert summary.refuse_total_count == 1
+    assert summary.clarify_on_refuse_rate == 1.0
+    assert summary.false_refusal_on_clarify_count == 1
+    assert summary.clarify_total_count == 1
+    assert summary.failure_category_counts == {
+        "clarify_on_refuse": 1,
+        "false_refusal": 1,
+        "over_clarification": 1,
+    }
+
+
+def test_training_verifier_never_leaks_gold_or_eval_metadata() -> None:
+    """Training verifier score must be invariant to gold_completion, eval_success, or split tags."""
+    base_ex = TaskExample(
+        prompt_id="leak_check_1",
+        group_id="g_leak",
+        prompt="Weather in Seattle on 2026-06-01?",
+        expected_action="call",
+        tools=[WEATHER_TOOL],
+        expected_call={
+            "name": "get_weather",
+            "arguments": {"city": "Seattle", "date": "2026-06-01"},
+        },
+        metadata={"split": "train", "gold_completion": "GOLD_A"},
+    )
+    mutated_ex = TaskExample(
+        prompt_id="leak_check_1",
+        group_id="g_leak",
+        prompt="Weather in Seattle on 2026-06-01?",
+        expected_action="call",
+        tools=[WEATHER_TOOL],
+        expected_call={
+            "name": "get_weather",
+            "arguments": {"city": "Seattle", "date": "2026-06-01"},
+        },
+        metadata={
+            "split": "id_test",
+            "gold_completion": "<clarify>FAKE_GOLD</clarify>",
+            "eval_success": True,
+            "heldout_label": "pass",
+        },
+    )
+    candidates = [
+        _call("get_weather", {"city": "Seattle", "date": "2026-06-01"}),
+        "<clarify>Please confirm date.</clarify>",
+        "<refuse>No tool available.</refuse>",
+    ]
+    for recipe in ("R0", "R1", "R2", "R3"):
+        for strict in (False, True):
+            v = ToolUseVerifier(recipe=recipe, strict_verifier=strict)
+            for cand in candidates:
+                r1 = v.score(base_ex, cand)
+                r2 = v.score(mutated_ex, cand)
+                assert r1.task_reward == r2.task_reward
+                assert r1.aux_rewards == r2.aux_rewards
+                assert r1.total_reward == r2.total_reward
+                assert r1.error_tag == r2.error_tag
+

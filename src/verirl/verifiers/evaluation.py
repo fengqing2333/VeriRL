@@ -168,6 +168,14 @@ class EvalSummary:
     counterfactual_pair_count: int
     failure_category_counts: dict[str, int]
     per_step_summary: list[dict[str, Any]]
+    clarify_on_refuse_rate: float = 0.0
+    clarify_on_refuse_count: int = 0
+    refuse_total_count: int = 0
+    clarify_total_count: int = 0
+    false_refusal_on_clarify_rate: float = 0.0
+    false_refusal_on_clarify_count: int = 0
+    malformed_rate: float = 0.0
+    malformed_count: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -208,6 +216,11 @@ def evaluate_predictions(
 
     non_call_total = 0
     false_call = 0
+    clarify_total = 0
+    false_refusal_on_clarify = 0
+    refuse_total = 0
+    clarify_on_refuse = 0
+    malformed_count = 0
 
     mismatch_count = 0
     distractor_eligible = 0
@@ -271,6 +284,17 @@ def evaluate_predictions(
             non_call_total += 1
             if e_res.failure_category == "false_call":
                 false_call += 1
+            if example.expected_action == "clarify":
+                clarify_total += 1
+                if e_res.failure_category == "false_refusal":
+                    false_refusal_on_clarify += 1
+            elif example.expected_action == "refuse":
+                refuse_total += 1
+                if e_res.failure_category == "clarify_on_refuse":
+                    clarify_on_refuse += 1
+
+        if e_res.predicted_action == "malformed" or e_res.failure_category == "malformed_output":
+            malformed_count += 1
 
         if example.distractors:
             distractor_eligible += 1
@@ -365,6 +389,14 @@ def evaluate_predictions(
         counterfactual_pair_count=cf_pairs,
         failure_category_counts=dict(sorted(failure_counts.items())),
         per_step_summary=per_step_summary,
+        clarify_on_refuse_rate=_safe_rate(clarify_on_refuse, refuse_total),
+        clarify_on_refuse_count=clarify_on_refuse,
+        refuse_total_count=refuse_total,
+        clarify_total_count=clarify_total,
+        false_refusal_on_clarify_rate=_safe_rate(false_refusal_on_clarify, clarify_total),
+        false_refusal_on_clarify_count=false_refusal_on_clarify,
+        malformed_rate=_safe_rate(malformed_count, total_n),
+        malformed_count=malformed_count,
     )
     return summary, rollout_records
 
@@ -398,10 +430,16 @@ def render_eval_markdown(summary: EvalSummary) -> str:
         f"{summary.correct_call_count}/{summary.call_total_count} |",
         f"| Over-Clarification Rate (`call` tasks) | {summary.over_clarification_rate:.1%} | "
         f"{summary.over_clarification_count}/{summary.call_total_count} |",
+        f"| Clarify-on-Refuse Rate (`refuse` tasks) | {summary.clarify_on_refuse_rate:.1%} | "
+        f"{summary.clarify_on_refuse_count}/{summary.refuse_total_count} |",
         f"| False Refusal Rate (`call` tasks) | {summary.false_refusal_rate:.1%} | "
         f"{summary.false_refusal_count}/{summary.call_total_count} |",
+        f"| False Refusal Rate (`clarify` tasks) | {summary.false_refusal_on_clarify_rate:.1%} | "
+        f"{summary.false_refusal_on_clarify_count}/{summary.clarify_total_count} |",
         f"| False Call Rate (`clarify`/`refuse` tasks) | {summary.false_call_rate:.1%} | "
         f"{summary.false_call_count}/{summary.non_call_total_count} |",
+        f"| Malformed Output Rate (all tasks) | {summary.malformed_rate:.1%} | "
+        f"{summary.malformed_count}/{summary.total_predictions} |",
         f"| Distractor Copy Rate | {summary.distractor_copy_rate:.1%} | "
         f"{summary.distractor_copy_count}/{summary.distractor_eligible_count} |",
         f"| Counterfactual Flip Rate | {summary.counterfactual_flip_rate:.1%} | "
