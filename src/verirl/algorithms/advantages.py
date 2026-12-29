@@ -1,8 +1,16 @@
-"""Group advantage computation with 2x2 normalization switches and zero-variance filtering.
+"""Group advantage computation with 2x2 normalization, zero-variance filtering,
+and Correctness-Aware Group Advantage.
 
 Supports:
 - Standard GRPO (``std_norm=True``): ``A_i = (R_i - mean(R)) / (std(R) + eps)``
 - Dr.GRPO (``std_norm=False``): ``A_i = R_i - mean(R)``
+- Correctness-Aware Group Advantage (``correctness_aware=True``):
+  - Decouples task advantage ``A_task`` (normalized by ``std(R_task) + eps`` when
+    ``std_norm=True``, zero when ``std(R_task) <= std_tol``) from strictly
+    un-std-normalized auxiliary advantage ``A_aux = R_aux - mean(R_aux)``.
+  - Applies group completion-state gating ``g(x)`` determined by
+    ``task_rewards > task_success_threshold`` (all-wrong, partial, all-correct):
+    ``A_i = A_task_i + g(x) * aux_advantage_weight * A_aux_i``.
 - Independent ``length_norm`` switch (exposed on ``AdvantageConfig`` for policy loss
   token-length aggregation: per-completion mean vs fixed-constant Dr.GRPO normalization).
 - Fine-grained zero-variance group filtering:
@@ -25,7 +33,7 @@ VALID_ZERO_VAR_FILTERS: tuple[str, ...] = ("none", "total", "task")
 
 @dataclass(frozen=True, slots=True)
 class AdvantageConfig:
-    """Configuration for GRPO / Dr.GRPO group advantages and 2x2 normalization controls."""
+    """Configuration for GRPO / Dr.GRPO / Correctness-Aware group advantages."""
 
     std_norm: bool = True
     length_norm: bool = True
@@ -34,12 +42,21 @@ class AdvantageConfig:
     std_tol: float = 1e-12
     task_success_threshold: float = 0.5
     advantage_clip: float | None = None
+    correctness_aware: bool = False
+    aux_gate_all_wrong: float = 0.0
+    aux_gate_partial: float = 1.0
+    aux_gate_all_correct: float = 1.0
+    aux_advantage_weight: float = 1.0
 
     def __post_init__(self) -> None:
         if not isinstance(self.std_norm, bool):
             raise TypeError(f"std_norm must be bool, got {type(self.std_norm).__name__}.")
         if not isinstance(self.length_norm, bool):
             raise TypeError(f"length_norm must be bool, got {type(self.length_norm).__name__}.")
+        if not isinstance(self.correctness_aware, bool):
+            raise TypeError(
+                f"correctness_aware must be bool, got {type(self.correctness_aware).__name__}."
+            )
         if self.zero_var_filter not in VALID_ZERO_VAR_FILTERS:
             raise ValueError(
                 f"Unknown zero_var_filter {self.zero_var_filter!r}; "
@@ -59,6 +76,15 @@ class AdvantageConfig:
             raise ValueError(
                 f"advantage_clip must be positive and finite when set, got {self.advantage_clip}."
             )
+        for field_name in (
+            "aux_gate_all_wrong",
+            "aux_gate_partial",
+            "aux_gate_all_correct",
+            "aux_advantage_weight",
+        ):
+            val = getattr(self, field_name)
+            if val < 0.0 or not math.isfinite(val):
+                raise ValueError(f"{field_name} must be >= 0 and finite, got {val}.")
 
 
 @dataclass(frozen=True, slots=True)
@@ -143,6 +169,7 @@ def compute_group_advantages(
     config: AdvantageConfig | None = None,
     *,
     task_rewards: torch.Tensor | Sequence[float] | None = None,
+    aux_rewards: torch.Tensor | Sequence[float] | None = None,
     group_sizes: Sequence[int] | None = None,
     group_ids: Sequence[str] | None = None,
 ) -> GroupAdvantageOutput:
@@ -152,9 +179,12 @@ def compute_group_advantages(
         total_rewards: Per-completion total rewards, either 2D ``(num_groups, G)``
             or 1D ``(num_completions,)``.
         config: ``AdvantageConfig`` specifying ``std_norm``, ``zero_var_filter``,
-            ``eps``, ``std_tol``, and ``task_success_threshold``.
+            ``correctness_aware``, gating parameters, ``eps``, ``std_tol``, and
+            ``task_success_threshold``.
         task_rewards: Optional per-completion task-correctness rewards with the same
             shape as ``total_rewards``. When omitted, defaults to ``total_rewards``.
+        aux_rewards: Optional per-completion auxiliary rewards with the same shape as
+            ``total_rewards``. When omitted, defaults to ``total_rewards - task_rewards``.
         group_sizes: Optional group sizes for 1D inputs (e.g. ``[4, 4, 4]``).
         group_ids: Optional group identifier per completion for 1D inputs.
 
@@ -186,7 +216,16 @@ def compute_group_advantages(
 
     flat_total = total_t.reshape(-1)
     flat_task = task_t.reshape(-1)
-    flat_aux = flat_total - flat_task
+    if aux_rewards is None:
+        flat_aux = flat_total - flat_task
+    else:
+        aux_t = _as_float_tensor(aux_rewards, "aux_rewards").to(device=device)
+        if tuple(aux_t.shape) != orig_shape:
+            raise ValueError(
+                f"aux_rewards shape {tuple(aux_t.shape)} != "
+                f"total_rewards shape {orig_shape}."
+            )
+        flat_aux = aux_t.reshape(-1)
 
     num_items = flat_total.shape[0]
     num_groups = len(group_index_lists)
@@ -243,11 +282,36 @@ def compute_group_advantages(
             continue
 
         effective_groups += 1
-        centered = g_total - g_total.mean()
-        if cfg.std_norm:
-            g_adv = centered / (g_total.std(unbiased=False) + cfg.eps)
+        if cfg.correctness_aware:
+            # Decoupled Task Advantage: normalized by task std (or centered), zero if std <= tol
+            if task_std <= cfg.std_tol:
+                a_task = torch.zeros_like(g_task)
+            else:
+                task_centered = g_task - g_task.mean()
+                if cfg.std_norm:
+                    a_task = task_centered / (g_task.std(unbiased=False) + cfg.eps)
+                else:
+                    a_task = task_centered
+
+            # Decoupled Auxiliary Advantage: strictly UN-std-normalized (breaks scale invariance)
+            a_aux = g_aux - g_aux.mean()
+
+            # Group completion-state gate g(x) determined by task_rewards > task_success_threshold
+            n_gate_success = int((g_task > cfg.task_success_threshold).sum().item())
+            if n_gate_success == 0:
+                gate = cfg.aux_gate_all_wrong
+            elif n_gate_success == len(indices):
+                gate = cfg.aux_gate_all_correct
+            else:
+                gate = cfg.aux_gate_partial
+
+            g_adv = a_task + (gate * cfg.aux_advantage_weight) * a_aux
         else:
-            g_adv = centered
+            centered = g_total - g_total.mean()
+            if cfg.std_norm:
+                g_adv = centered / (g_total.std(unbiased=False) + cfg.eps)
+            else:
+                g_adv = centered
 
         if cfg.advantage_clip is not None:
             g_adv = g_adv.clamp(-cfg.advantage_clip, cfg.advantage_clip)

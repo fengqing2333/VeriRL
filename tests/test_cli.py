@@ -303,3 +303,143 @@ def test_cli_train_bad_config_returns_nonzero(tmp_path: Path) -> None:
     assert main(["train", "--config", str(tmp_path / "missing.yaml")]) == 1
 
 
+def test_cli_compare_writes_md_and_json_and_handles_errors(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    run_a = tmp_path / "run_a"
+    run_b = tmp_path / "run_b"
+    run_a.mkdir()
+    run_b.mkdir()
+
+    (run_a / "summary.json").write_text(
+        json.dumps(
+            {
+                "name": "RunA",
+                "gen_tokens": 1000,
+                "gpu_seconds": 12.0,
+                "eval_in_domain": {
+                    "end_to_end_success_rate": 0.5,
+                    "correct_call_rate": 0.5,
+                    "false_call_rate": 0.2,
+                    "over_clarification_rate": 0.3,
+                    "false_refusal_rate": 0.2,
+                    "group_success_rate": 0.2,
+                    "counterfactual_flip_rate": 0.1,
+                },
+                "per_prompt_in_domain": {"q1": False, "q2": True},
+            }
+        ),
+        encoding="utf-8",
+    )
+    (run_b / "summary.json").write_text(
+        json.dumps(
+            {
+                "name": "RunB",
+                "gen_tokens": 1000,
+                "gpu_seconds": 13.0,
+                "eval_in_domain": {
+                    "end_to_end_success_rate": 1.0,
+                    "correct_call_rate": 1.0,
+                    "false_call_rate": 0.0,
+                    "over_clarification_rate": 0.0,
+                    "false_refusal_rate": 0.0,
+                    "group_success_rate": 1.0,
+                    "counterfactual_flip_rate": 0.0,
+                },
+                "per_prompt_in_domain": {"q1": True, "q2": True},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    md_out = tmp_path / "cmp.md"
+    json_out = tmp_path / "cmp.json"
+    rc = main(
+        [
+            "compare",
+            str(run_a),
+            str(run_b),
+            "--out",
+            str(md_out),
+            "--json",
+            str(json_out),
+        ]
+    )
+    assert rc == 0
+    assert md_out.exists() and json_out.exists()
+    md = md_out.read_text(encoding="utf-8")
+    assert "# VeriRL Multi-Run Comparison Report" in md
+    assert "| RunA |" in md and "| RunB |" in md
+    assert "+50.0%" in md
+
+    data = json.loads(json_out.read_text(encoding="utf-8"))
+    assert data["baseline_name"] == "RunA"
+    assert data["paired_deltas"][0]["wins"] == 1
+
+    # Stdout mode
+    rc_stdout = main(["compare", str(run_a), str(run_b)])
+    assert rc_stdout == 0
+    assert "# VeriRL Multi-Run Comparison Report" in capsys.readouterr().out
+
+    # Missing path returns 1
+    assert main(["compare", str(tmp_path / "does_not_exist")]) == 1
+
+
+def test_cli_train_correctness_aware_grpo_yaml_on_cpu(tmp_path: Path) -> None:
+    grpo_dir = tmp_path / "ca_grpo_out"
+    grpo_cfg = tmp_path / "ca_grpo.yaml"
+    grpo_cfg.write_text(
+        "\n".join(
+            [
+                "algorithm: grpo",
+                "seed: 13",
+                "device: cpu",
+                f"output_dir: {grpo_dir.as_posix()}",
+                "model:",
+                "  name_or_path: tiny",
+                "  tiny:",
+                "    hidden_size: 32",
+                "    num_heads: 4",
+                "    num_layers: 1",
+                "    max_seq_len: 512",
+                "data:",
+                "  source: tool_use_generated",
+                "  split: train",
+                "  num_groups: 2",
+                "  include_counterfactuals: false",
+                "  max_examples: 4",
+                "verifier:",
+                "  task: tool_use",
+                "  recipe: R2",
+                "  attach_evaluator: true",
+                "training:",
+                "  num_steps: 1",
+                "  prompts_per_step: 2",
+                "  num_generations: 2",
+                "  generation_batch_size: 4",
+                "  train_micro_batch_size: 2",
+                "  inner_updates: 1",
+                "  learning_rate: 1.0e-3",
+                "  correctness_aware: true",
+                "  aux_gate_all_wrong: 0.0",
+                "  aux_gate_partial: 1.0",
+                "  aux_gate_all_correct: 0.5",
+                "  aux_advantage_weight: 0.5",
+                "  max_new_tokens: 6",
+                "  max_prompt_tokens: 64",
+                "  save_checkpoint: false",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    assert main(["train", "--config", str(grpo_cfg)]) == 0
+    summary = json.loads((grpo_dir / "train_summary.json").read_text(encoding="utf-8"))
+    assert summary["correctness_aware"] is True
+    assert summary["aux_gate_all_wrong"] == 0.0
+    assert summary["aux_gate_all_correct"] == 0.5
+    assert summary["aux_advantage_weight"] == 0.5
+    assert summary["gen_tokens"] > 0
+
+
+

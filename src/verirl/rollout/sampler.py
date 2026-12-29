@@ -456,12 +456,14 @@ def _generate_batched_completions(
                             "do_sample": do_sample,
                             "pad_token_id": pad_token_id,
                             "use_cache": True,
+                            "repetition_penalty": 1.0,
                         }
                         if eos_token_id is not None:
                             gen_kwargs["eos_token_id"] = eos_token_id
                         if do_sample:
                             gen_kwargs["temperature"] = max(config.temperature, 1e-5)
                             gen_kwargs["top_p"] = config.top_p
+                            gen_kwargs["top_k"] = 0
                         gen_ids = model.generate(**gen_kwargs)
                     else:
                         gen_ids = _generate_pure_pytorch_batch(

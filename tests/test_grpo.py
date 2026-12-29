@@ -368,3 +368,68 @@ def test_grpo_reference_policy_managers_and_safety_guard() -> None:
     )
     assert res_merged.total_steps == 1
     assert res_merged.history[0].clip_frac == 0.0
+
+
+def test_grpo_correctness_aware_suppresses_all_wrong_aux_updates() -> None:
+    torch.manual_seed(19)
+    model_zero = TinyCausalLM(
+        vocab_size=32, hidden_size=32, num_heads=4, num_layers=1, max_seq_len=64
+    )
+    ref_zero = FrozenModelReferenceManager.from_sft_model(model_zero)
+    before_zero = {k: v.detach().clone() for k, v in model_zero.state_dict().items()}
+
+    # With kl_coef=0.0 and aux_gate_all_wrong=0.0, all-wrong aux groups yield exact zero grad
+    cfg_zero = GRPOConfig(
+        num_steps=1,
+        prompts_per_step=2,
+        num_generations=4,
+        inner_updates=1,
+        learning_rate=1e-2,
+        kl_coef=0.0,
+        correctness_aware=True,
+        aux_gate_all_wrong=0.0,
+        max_new_tokens=6,
+        save_checkpoint=False,
+    )
+    res_zero = train_grpo(
+        model_zero,
+        ref_zero,
+        _make_toy_examples(2),
+        _ParityRewardVerifier(mode="all_wrong_aux"),
+        cfg_zero,
+        tokenizer=_SimpleWordTokenizer(32),
+        generator=_alternating_generator,
+    )
+    assert res_zero.total_generated_tokens > 0
+    assert res_zero.history[0].grad_norm == 0.0
+    for k, v in model_zero.state_dict().items():
+        assert torch.allclose(v, before_zero[k], atol=1e-7)
+
+    # With aux_gate_all_wrong=0.2 (damped cold-start), non-zero update occurs
+    torch.manual_seed(19)
+    model_damped = TinyCausalLM(
+        vocab_size=32, hidden_size=32, num_heads=4, num_layers=1, max_seq_len=64
+    )
+    ref_damped = FrozenModelReferenceManager.from_sft_model(model_damped)
+    cfg_damped = GRPOConfig(
+        num_steps=1,
+        prompts_per_step=2,
+        num_generations=4,
+        inner_updates=1,
+        learning_rate=1e-2,
+        kl_coef=0.0,
+        correctness_aware=True,
+        aux_gate_all_wrong=0.2,
+        max_new_tokens=6,
+        save_checkpoint=False,
+    )
+    res_damped = train_grpo(
+        model_damped,
+        ref_damped,
+        _make_toy_examples(2),
+        _ParityRewardVerifier(mode="all_wrong_aux"),
+        cfg_damped,
+        tokenizer=_SimpleWordTokenizer(32),
+        generator=_alternating_generator,
+    )
+    assert res_damped.history[0].grad_norm > 0.0

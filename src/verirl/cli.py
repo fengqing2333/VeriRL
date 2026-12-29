@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from collections.abc import Sequence
 
@@ -10,6 +11,7 @@ import yaml
 
 from verirl import __version__
 from verirl.adapters import convert_generic_jsonl, convert_trl_jsonl
+from verirl.compare import compare_runs, write_compare_report
 from verirl.diagnostics import DiagnosticConfig, analyze_rollouts, write_report
 from verirl.schema import RolloutValidationError, dump_rollouts, load_rollouts
 from verirl.verifiers import (
@@ -140,9 +142,30 @@ def build_parser() -> argparse.ArgumentParser:
 
     cmp_parser = subparsers.add_parser(
         "compare",
-        help="Compare multiple training runs on paired evaluation metrics.",
+        help="Compare multiple training runs on paired evaluation and diagnostic metrics.",
     )
-    cmp_parser.add_argument("runs", nargs="+", help="Run directories or evaluation JSONL paths.")
+    cmp_parser.add_argument(
+        "runs",
+        nargs="+",
+        help="Run directories or evaluation/summary JSON/JSONL paths.",
+    )
+    cmp_parser.add_argument(
+        "--names",
+        nargs="+",
+        default=None,
+        help="Optional display names matching each run path.",
+    )
+    cmp_parser.add_argument(
+        "--out",
+        default=None,
+        help="Optional Markdown comparison report output path.",
+    )
+    cmp_parser.add_argument(
+        "--json",
+        dest="json_out",
+        default=None,
+        help="Optional structured JSON comparison output path.",
+    )
 
     return parser
 
@@ -250,6 +273,25 @@ def _cmd_train(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_compare(args: argparse.Namespace) -> int:
+    try:
+        report = compare_runs(args.runs, names=args.names)
+        markdown = write_compare_report(report, md_path=args.out, json_path=args.json_out)
+    except (
+        FileNotFoundError,
+        RolloutValidationError,
+        ValueError,
+        TypeError,
+        json.JSONDecodeError,
+    ) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+
+    if args.out is None:
+        print(markdown, end="")
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -269,6 +311,9 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.command == "train":
         return _cmd_train(args)
+
+    if args.command == "compare":
+        return _cmd_compare(args)
 
     raise NotImplementedError(
         f"Command '{args.command}' is scheduled in docs/ROADMAP.md and not implemented yet."

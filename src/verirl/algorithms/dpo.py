@@ -655,6 +655,8 @@ def _default_hf_sample_completions(
                     do_sample=temperature > 0.0,
                     temperature=max(temperature, 1e-5),
                     top_p=top_p,
+                    top_k=0,
+                    repetition_penalty=1.0,
                     pad_token_id=tokenizer.pad_token_id,
                     use_cache=True,
                 )

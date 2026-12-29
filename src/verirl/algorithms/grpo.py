@@ -79,6 +79,11 @@ class GRPOConfig:
     advantage_eps: float = 1e-8
     advantage_clip: float | None = None
     task_success_threshold: float = 0.5
+    correctness_aware: bool = False
+    aux_gate_all_wrong: float = 0.0
+    aux_gate_partial: float = 1.0
+    aux_gate_all_correct: float = 1.0
+    aux_advantage_weight: float = 1.0
     max_new_tokens: int = 128
     max_prompt_tokens: int | None = None
     temperature: float = 0.8
@@ -155,6 +160,19 @@ class GRPOConfig:
             raise ValueError(
                 f"advantage_eps must be positive and finite, got {self.advantage_eps}."
             )
+        if not isinstance(self.correctness_aware, bool):
+            raise TypeError(
+                f"correctness_aware must be bool, got {type(self.correctness_aware).__name__}."
+            )
+        for field_name in (
+            "aux_gate_all_wrong",
+            "aux_gate_partial",
+            "aux_gate_all_correct",
+            "aux_advantage_weight",
+        ):
+            val = getattr(self, field_name)
+            if val < 0.0 or not math.isfinite(val):
+                raise ValueError(f"{field_name} must be >= 0 and finite, got {val}.")
         if self.max_new_tokens < 1:
             raise ValueError(f"max_new_tokens must be >= 1, got {self.max_new_tokens}.")
         if self.temperature < 0.0 or not math.isfinite(self.temperature):
@@ -223,6 +241,7 @@ class GRPOTrainResult:
     history: list[GRPOStepMetrics] = field(default_factory=list)
     total_steps: int = 0
     total_rollouts: int = 0
+    total_generated_tokens: int = 0
     rollouts_path: str | None = None
     final_mean_total_reward: float = 0.0
     final_mean_task_reward: float = 0.0
@@ -601,6 +620,11 @@ def train_grpo(
         eps=config.advantage_eps,
         task_success_threshold=config.task_success_threshold,
         advantage_clip=config.advantage_clip,
+        correctness_aware=config.correctness_aware,
+        aux_gate_all_wrong=config.aux_gate_all_wrong,
+        aux_gate_partial=config.aux_gate_partial,
+        aux_gate_all_correct=config.aux_gate_all_correct,
+        aux_advantage_weight=config.aux_advantage_weight,
     )
     sampler_cfg = RolloutSamplerConfig(
         num_generations=config.num_generations,
@@ -632,6 +656,7 @@ def train_grpo(
 
     history: list[GRPOStepMetrics] = []
     total_rollouts = 0
+    total_generated_tokens = 0
 
     for step in range(config.num_steps):
         t_step0 = time.perf_counter()
@@ -666,6 +691,7 @@ def train_grpo(
             device=target_device,
         )
         total_rollouts += batch.num_completions
+        total_generated_tokens += batch.total_generated_tokens
 
         flat_prompts = batch.flat_prompt_ids()
         flat_completions = batch.flat_completion_ids()
@@ -736,12 +762,14 @@ def train_grpo(
         # ------------------------------------------------------------------
         total_rewards = [r.total_reward for r in batch_with_stats.records]
         task_rewards = [r.task_reward for r in batch_with_stats.records]
+        aux_rewards = [r.aux_reward_total for r in batch_with_stats.records]
         comp_tokens_list = [r.completion_tokens for r in batch_with_stats.records]
 
         adv_out = compute_group_advantages(
             total_rewards,
             adv_cfg,
             task_rewards=task_rewards,
+            aux_rewards=aux_rewards,
             group_sizes=batch_with_stats.group_sizes(),
         )
         active_indices = [
@@ -928,6 +956,7 @@ def train_grpo(
         history=history,
         total_steps=len(history),
         total_rollouts=total_rollouts,
+        total_generated_tokens=total_generated_tokens,
         rollouts_path=str(rollouts_file) if rollouts_file is not None else None,
         final_mean_total_reward=history[-1].mean_total_reward if history else 0.0,
         final_mean_task_reward=history[-1].mean_task_reward if history else 0.0,
