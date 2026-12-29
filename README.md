@@ -1,6 +1,6 @@
 # VeriRL
 
-> **Status**: `v0.4.0` — 通用 Rollout 协议、RLVR 诊断器、可插拔 Verifier/Evaluator、纯 PyTorch 白盒 SFT / Online DPO / GRPO / Dr.GRPO 引擎与 `verirl train` CLI 已发布可用（详见 [CHANGELOG.md](CHANGELOG.md) 和 [docs/ROADMAP.md](docs/ROADMAP.md)）。
+> **Status**: `v0.5.0` — 通用 Rollout 协议、RLVR 诊断器、可插拔 Verifier/Evaluator、纯 PyTorch 白盒 SFT / Online DPO / GRPO / Dr.GRPO / Correctness-Aware Advantage 引擎、`verirl compare` 与 RTX 4070 三组受控实证已完成（详见 [docs/EXPERIMENTS.md](docs/EXPERIMENTS.md) 和 [CHANGELOG.md](CHANGELOG.md)）。
 
 **VeriRL** 是一个面向**可验证奖励强化学习（RLVR）**的双层轻量工具：
 

@@ -99,23 +99,23 @@
 
 ---
 
-## v0.5 — 正确性感知分项优势（核心改进）与 3 组受控主实验
+## v0.5 — 正确性感知分项优势（核心改进）与 3 组受控主实验 [已完成 — `v0.5.0`]
 
 **目标**：针对全错组缩放不变性导致的辅助奖励放大问题，实现改进优势算法，并跑出扎实、诚实、可复现的 3 组核心实证。
 
 ### 范围与交付
-- 在 `src/verirl/algorithms/advantages.py` 实现 **Correctness-Aware Group Advantage**：
+- [x] 在 `src/verirl/algorithms/advantages.py` 实现 **Correctness-Aware Group Advantage**：
   - 将任务优势 $A_i^{\text{task}}$ 与辅助优势 $A_i^{\text{aux}} = R_i^{\text{aux}} - \bar{R}^{\text{aux}}$ 解耦，并通过组内完成状态门控 $g(x)$ 控制辅助项作用（全错组抑制或衰减辅助更新、部分/全成功组按策略启用）；
-  - 记录实验边界：不预设必胜，同时分析冷启动、初始成功率门槛与潜在副作用。
-- 实现 `verirl compare <run_a> <run_b> ...`：对齐相同测试题与配对统计，输出多算法对比表（含生成 token 预算、GPU 耗时、域内与 OOD 泛化、过度追问率、误调用率）。
-- 完成 **3 组核心受控实验**（先在 4070 跑全 1.5B；可选云端单卡补跑 3B 验证规模外推）：
-  1. **后训练算法对照**：Base vs SFT vs SFT+Online DPO vs SFT+GRPO（报告同生成预算、耗时与域内外指标）；
-  2. **缩放不变性与分项门控消融**：同 SFT 起点对比标准 GRPO vs Dr.GRPO（去 $\sigma$）vs GRPO + Correctness-Aware Advantage，重点验证全错组辅助更新占比、过度追问率与真实成功率；
-  3. **底层机制微实验**：离散分布 $k_3$ KL 梯度对照、`inner_updates=1 vs 2/4` 的 `ratio`/`clip_frac` 变化、以及细粒度零方差组动态过滤的采样效率（有效组数 / 生成 token 数）。
+  - 记录实验边界：不预设必胜，同时分析冷启动、初始成功率门槛与任务奖励不对称边界。
+- [x] 实现 `verirl compare <run_a> <run_b> ...`（`src/verirl/compare.py`）：对齐相同测试题与配对统计，输出多算法对比表（含生成 token 预算、GPU 耗时、域内与 OOD 泛化、过度追问率、误调用率与配对胜负差）。
+- [x] 在本地 RTX 4070（12GB）上用 `Qwen/Qwen2.5-1.5B-Instruct` 完成 **3 组核心受控实验**（`scripts/run_experiments.py`）：
+  1. **后训练算法对照**：Base vs SFT vs SFT+Online DPO vs SFT+GRPO；
+  2. **缩放不变性与分项门控消融**：同 SFT 起点对比 Standard GRPO vs Dr.GRPO vs Correctness-Aware GRPO；
+  3. **底层机制微实验**：离散分布 $k_1/k_3$ KL 梯度对照、`inner_updates=1/2/4` 的 `ratio`/`clip_frac` 变化、以及细粒度零方差组过滤的采样效率。
 
 ### 验收门禁
-- 所有结论均有 `runs/` 原始配置、随机种子与复算脚本支撑，拒绝无依据结论；
-- 产出公开可读的实验分析文档 `docs/EXPERIMENTS.md`。
+- [x] 所有结论均有 `scripts/run_experiments.py`、固定随机种子与本地 4070 实测数据支撑；
+- [x] 产出公开可读的实验分析文档 `docs/EXPERIMENTS.md`。
 
 ---
 

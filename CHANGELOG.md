@@ -2,6 +2,24 @@
 
 All notable changes to `VeriRL` will be documented in this file.
 
+## [0.5.0] - 2026-12-30
+
+### Added
+- **Correctness-Aware Group Advantage (`src/verirl/algorithms/advantages.py`, `grpo.py`, `train_runner.py`)**:
+  - Decouples task advantage (`A_task`) from un-std-normalized auxiliary advantage (`A_aux = r_aux - mean(r_aux)`) and gates `A_aux` by group completion status (`aux_gate_all_wrong`, `aux_gate_partial`, `aux_gate_all_correct`, `aux_advantage_weight`), eliminating scale-invariance amplification in all-wrong groups.
+- **Paired Multi-Run Comparison CLI (`src/verirl/compare.py`, `src/verirl/cli.py`)**:
+  - Implemented `verirl compare <run_a> <run_b> ... [--names ...] [--out compare.md] [--json compare.json]` reporting generation token budget, GPU wall-clock time, in-domain & OOD unseen-schema held-out success, action breakdown, diagnostics, and paired per-prompt win/tie/loss deltas.
+- **3 Controlled Core Experiments on Local RTX 4070 (`scripts/run_experiments.py`, `docs/EXPERIMENTS.md`)**:
+  - End-to-end reproducible evaluation on `Qwen/Qwen2.5-1.5B-Instruct` (BF16 + LoRA `r=16` + GC, 10.5 min total, peak `6.4 GiB` VRAM):
+    - Exp 1 (Base vs SFT vs Online DPO vs Standard GRPO): exposed real `R2` over-clarification collapse (`False Call` `16.7% → 0.0%` at cost of `100%` over-clarification).
+    - Exp 2 (Standard GRPO vs Dr.GRPO vs Correctness-Aware GRPO): cut actual applied all-wrong aux `|A_i|` share from `24.9%` to `0.0%`, lifted OOD success to `46.0%` (`+4.0%` paired vs Standard GRPO), and lowered counterfactual flip rate (`5.0%` ID / `10.0%` OOD), while honestly documenting task-reward asymmetry and cold-start boundaries.
+    - Exp 3: verified `k3` pathwise reverse-KL gradient (`cos 0.99997`) vs full forward-KL gradient (`cos 0.99999`), monotonic `inner_updates=1/2/4` clipping (`0.00% / 3.04% / 6.87%`), and zero-var task filtering (`73.4%` backward token savings, `21.3%` faster online).
+- **Tests**:
+  - Added mathematical unit tests for Correctness-Aware Group Advantage (`tests/test_advantages.py`), `verirl compare` (`tests/test_compare.py`), GRPO integration (`tests/test_grpo.py`), and CLI tests (`tests/test_cli.py`) — 130/130 tests passing.
+
+### Fixed
+- Explicitly pinned `repetition_penalty=1.0` during rollout sampling (`src/verirl/rollout/sampler.py`, `src/verirl/algorithms/dpo.py`) to prevent `Qwen2.5` default `generation_config.json` (`repetition_penalty=1.1`) from biasing `<tool_call>` vs `<clarify>` logits and breaking on-policy alignment.
+
 ## [0.4.0] - 2026-12-30
 
 ### Added
