@@ -548,9 +548,25 @@ def run_training_from_config(config_path: str | Path) -> dict[str, Any]:
         strict_verifier = bool(verifier_cfg.get("strict_verifier", False))
         attach_eval = bool(verifier_cfg.get("attach_evaluator", True))
 
-        verifier = get_verifier(task_name, recipe=recipe, strict_verifier=strict_verifier)
+        verifier_kwargs: dict[str, Any] = {
+            "recipe": recipe,
+            "strict_verifier": strict_verifier,
+        }
+        for opt_key in ("format_weight", "false_call_penalty", "over_clarify_reward"):
+            if opt_key in verifier_cfg and verifier_cfg[opt_key] is not None:
+                verifier_kwargs[opt_key] = float(verifier_cfg[opt_key])
+
+        verifier = get_verifier(task_name, **verifier_kwargs)
         evaluator = get_evaluator(task_name) if attach_eval else None
         prompt_fmt = format_tool_use_prompt if task_name == "tool_use" else None
+        summary["verifier"] = {
+            "task": task_name,
+            "recipe": getattr(verifier, "recipe", recipe),
+            "strict_verifier": getattr(verifier, "strict_verifier", strict_verifier),
+            "format_weight": getattr(verifier, "format_weight", None),
+            "false_call_penalty": getattr(verifier, "false_call_penalty", None),
+            "over_clarify_reward": getattr(verifier, "over_clarify_reward", None),
+        }
 
         if algorithm == "dpo":
             dpo_config = DPOConfig(**train_cfg)
@@ -646,6 +662,11 @@ def run_training_from_config(config_path: str | Path) -> dict[str, Any]:
                     "std_norm": grpo_config.std_norm,
                     "length_norm": grpo_config.length_norm,
                     "zero_var_filter": grpo_config.zero_var_filter,
+                    "do_sample": grpo_config.do_sample,
+                    "temperature": grpo_config.temperature,
+                    "top_p": grpo_config.top_p,
+                    "top_k": grpo_config.top_k,
+                    "repetition_penalty": grpo_config.repetition_penalty,
                     "final_mean_total_reward": result.final_mean_total_reward,
                     "final_mean_task_reward": result.final_mean_task_reward,
                     "final_kl_mean": result.final_kl_mean,

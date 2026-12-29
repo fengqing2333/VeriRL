@@ -75,8 +75,21 @@ _GRPO_EXPORTS = frozenset(
     }
 )
 
+_OFFLINE_RECOMPUTE_EXPORTS = frozenset(
+    {
+        "CachedPromptCandidates",
+        "RecomputeConfigSpec",
+        "default_v2_recompute_specs",
+        "load_cached_candidates",
+        "recompute_rewards_and_advantages",
+        "render_offline_recompute_markdown",
+        "save_cached_candidates",
+    }
+)
+
 __all__ = [
     "AdvantageConfig",
+    "CachedPromptCandidates",
     "DPOConfig",
     "DPOLossOutput",
     "DPOTrainResult",
@@ -90,6 +103,7 @@ __all__ = [
     "GroupAdvantageOutput",
     "MergedSFTReferenceManager",
     "PreferencePair",
+    "RecomputeConfigSpec",
     "SFTConfig",
     "SFTExample",
     "SFTLossOutput",
@@ -106,8 +120,13 @@ __all__ = [
     "compute_grpo_loss",
     "compute_kl_penalty",
     "compute_masked_sft_loss",
+    "default_v2_recompute_specs",
+    "load_cached_candidates",
     "merge_sft_lora_and_init_rl_lora",
+    "recompute_rewards_and_advantages",
     "reference_policy_context",
+    "render_offline_recompute_markdown",
+    "save_cached_candidates",
     "setup_dual_adapter_policy",
     "train_dpo_on_pairs",
     "train_grpo",
@@ -147,6 +166,15 @@ if TYPE_CHECKING:
         compare_discrete_kl_gradients,
         compute_kl_penalty,
     )
+    from verirl.algorithms.offline_recompute import (
+        CachedPromptCandidates,
+        RecomputeConfigSpec,
+        default_v2_recompute_specs,
+        load_cached_candidates,
+        recompute_rewards_and_advantages,
+        render_offline_recompute_markdown,
+        save_cached_candidates,
+    )
     from verirl.algorithms.reference import (
         DualAdapterReferenceManager,
         FrozenModelReferenceManager,
@@ -180,6 +208,8 @@ def __getattr__(name: str) -> Any:
         module_name = "verirl.algorithms.kl"
     elif name in _GRPO_EXPORTS:
         module_name = "verirl.algorithms.grpo"
+    elif name in _OFFLINE_RECOMPUTE_EXPORTS:
+        module_name = "verirl.algorithms.offline_recompute"
     else:
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 

@@ -9,7 +9,7 @@ Supports:
     ``std_norm=True``, zero when ``std(R_task) <= std_tol``) from strictly
     un-std-normalized auxiliary advantage ``A_aux = R_aux - mean(R_aux)``.
   - Applies group completion-state gating ``g(x)`` determined by
-    ``task_rewards > task_success_threshold`` (all-wrong, partial, all-correct):
+    ``task_rewards >= task_success_threshold`` (all-wrong, partial, all-correct):
     ``A_i = A_task_i + g(x) * aux_advantage_weight * A_aux_i``.
 - Independent ``length_norm`` switch (exposed on ``AdvantageConfig`` for policy loss
   token-length aggregation: per-completion mean vs fixed-constant Dr.GRPO normalization).
@@ -296,8 +296,9 @@ def compute_group_advantages(
             # Decoupled Auxiliary Advantage: strictly UN-std-normalized (breaks scale invariance)
             a_aux = g_aux - g_aux.mean()
 
-            # Group completion-state gate g(x) determined by task_rewards > task_success_threshold
-            n_gate_success = int((g_task > cfg.task_success_threshold).sum().item())
+            # Group completion-state gate g(x) uses unified >= threshold boundary
+            # (matching n_task_success, diagnostics/metrics.py, and evaluation.py).
+            n_gate_success = n_task_success
             if n_gate_success == 0:
                 gate = cfg.aux_gate_all_wrong
             elif n_gate_success == len(indices):

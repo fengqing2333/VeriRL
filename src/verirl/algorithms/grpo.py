@@ -88,6 +88,8 @@ class GRPOConfig:
     max_prompt_tokens: int | None = None
     temperature: float = 0.8
     top_p: float = 0.95
+    top_k: int = 0
+    repetition_penalty: float = 1.0
     do_sample: bool = True
     chunk_size: int | None = 128
     bf16: bool = False
@@ -179,6 +181,12 @@ class GRPOConfig:
             raise ValueError(f"temperature must be >= 0 and finite, got {self.temperature}.")
         if not (0.0 < self.top_p <= 1.0):
             raise ValueError(f"top_p must be in (0, 1], got {self.top_p}.")
+        if self.top_k < 0:
+            raise ValueError(f"top_k must be >= 0, got {self.top_k}.")
+        if self.repetition_penalty <= 0.0 or not math.isfinite(self.repetition_penalty):
+            raise ValueError(
+                f"repetition_penalty must be positive and finite, got {self.repetition_penalty}."
+            )
         if self.chunk_size is not None and self.chunk_size < 1:
             raise ValueError(f"chunk_size must be >= 1 when set, got {self.chunk_size}.")
 
@@ -633,6 +641,8 @@ def train_grpo(
         max_prompt_tokens=config.max_prompt_tokens,
         temperature=config.temperature,
         top_p=config.top_p,
+        top_k=config.top_k,
+        repetition_penalty=config.repetition_penalty,
         do_sample=config.do_sample,
         bf16=use_bf16,
         compute_logprobs=False,
