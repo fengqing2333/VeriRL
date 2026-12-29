@@ -1,5 +1,7 @@
 # VeriRL
 
+**Current release** `v1.0.0` · [Proposed v2.0 experiments and milestones (中文)](docs/ROADMAP_V2.md) · [v1 experiment report](docs/EXPERIMENTS.md)
+
 **Framework-agnostic RLVR Reward Hacking Diagnostics, Pluggable Verifier/Evaluator Auditing, and Transparent Single-GPU PyTorch Post-Training.**
 
 **VeriRL** is a lightweight, white-box toolkit for **Reinforcement Learning with Verifiable Rewards (RLVR)** — designed to run diagnostics and verifier audits on **pure CPU** (zero GPU/PyTorch required) and full **SFT / Online DPO / GRPO / Dr.GRPO / Correctness-Aware GRPO** post-training on a single consumer **12 GB GPU (RTX 4070)**.
