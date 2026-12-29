@@ -4,11 +4,12 @@ import copy
 import math
 
 import pytest
-import torch
-import torch.nn.functional as F
 
-from _tiny_lm import TinyCausalLM
-from verirl.algorithms import (
+torch = pytest.importorskip("torch")
+import torch.nn.functional as F  # noqa: E402
+
+from _tiny_lm import TinyCausalLM  # noqa: E402
+from verirl.algorithms import (  # noqa: E402
     DPOConfig,
     FrozenModelReferenceManager,
     SFTConfig,
@@ -23,8 +24,8 @@ from verirl.algorithms import (
     train_online_dpo,
     train_sft,
 )
-from verirl.verifiers.base import TaskExample
-from verirl.verifiers.tool_use import ToolUseVerifier
+from verirl.verifiers.base import TaskExample  # noqa: E402
+from verirl.verifiers.tool_use import ToolUseVerifier  # noqa: E402
 
 
 def test_compute_dpo_loss_exact_reference_formula() -> None:

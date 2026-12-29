@@ -1,5 +1,6 @@
 """Pluggable Training Verifiers and independent Held-out Evaluators."""
 
+from verirl.verifiers import text_to_sql as text_to_sql  # Registers built-in 'text_to_sql' plugin
 from verirl.verifiers import tool_use as tool_use  # Registers built-in 'tool_use' plugin
 from verirl.verifiers.base import (
     EvalResult,
@@ -24,6 +25,12 @@ from verirl.verifiers.evaluation import (
     render_eval_markdown,
     write_eval_report,
 )
+from verirl.verifiers.text_to_sql import (
+    ParsedSQLResponse,
+    TextToSQLHeldoutEvaluator,
+    TextToSQLVerifier,
+    parse_sql_response,
+)
 from verirl.verifiers.tool_use import (
     VALID_RECIPES,
     ParsedToolResponse,
@@ -37,9 +44,12 @@ __all__ = [
     "EvalResult",
     "EvalSummary",
     "HeldoutEvaluator",
+    "ParsedSQLResponse",
     "ParsedToolResponse",
     "PredictionRecord",
     "TaskExample",
+    "TextToSQLHeldoutEvaluator",
+    "TextToSQLVerifier",
     "ToolUseHeldoutEvaluator",
     "ToolUseVerifier",
     "TrainingVerifier",
@@ -53,6 +63,7 @@ __all__ = [
     "list_verifiers",
     "load_predictions",
     "load_task_examples",
+    "parse_sql_response",
     "parse_tool_response",
     "register_evaluator",
     "register_verifier",

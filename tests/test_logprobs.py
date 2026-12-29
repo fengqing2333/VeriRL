@@ -1,10 +1,12 @@
 from __future__ import annotations
 
-import torch
-import torch.nn.functional as F
+import pytest
 
-from _tiny_lm import TinyCausalLM
-from verirl.rollout import (
+torch = pytest.importorskip("torch")
+import torch.nn.functional as F  # noqa: E402
+
+from _tiny_lm import TinyCausalLM  # noqa: E402
+from verirl.rollout import (  # noqa: E402
     build_prompt_completion_tensors,
     compute_completion_logprobs,
     compute_position_ids,

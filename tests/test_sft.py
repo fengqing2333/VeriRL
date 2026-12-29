@@ -3,12 +3,14 @@ from __future__ import annotations
 import copy
 from pathlib import Path
 
-import torch
-import torch.nn.functional as F
+import pytest
 
-from _tiny_lm import TinyCausalLM
-from verirl.algorithms import SFTConfig, SFTExample, compute_masked_sft_loss, train_sft
-from verirl.rollout import build_prompt_completion_tensors
+torch = pytest.importorskip("torch")
+import torch.nn.functional as F  # noqa: E402
+
+from _tiny_lm import TinyCausalLM  # noqa: E402
+from verirl.algorithms import SFTConfig, SFTExample, compute_masked_sft_loss, train_sft  # noqa: E402
+from verirl.rollout import build_prompt_completion_tensors  # noqa: E402
 
 
 def _make_toy_sft_dataset(num_samples: int = 20) -> list[SFTExample]:

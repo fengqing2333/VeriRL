@@ -4,9 +4,10 @@ import importlib.util
 from pathlib import Path
 
 import pytest
-import torch
 
-from verirl.algorithms import compare_discrete_kl_gradients, compute_kl_penalty
+torch = pytest.importorskip("torch")
+
+from verirl.algorithms import compare_discrete_kl_gradients, compute_kl_penalty  # noqa: E402
 
 
 def test_k1_and_k3_exact_formulas_and_non_negativity() -> None:

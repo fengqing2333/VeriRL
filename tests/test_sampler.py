@@ -4,19 +4,20 @@ from collections.abc import Sequence
 from pathlib import Path
 
 import pytest
-import torch
 
-from _tiny_lm import TinyCausalLM
-from verirl.algorithms.reference import FrozenModelReferenceManager
-from verirl.data.tool_use_gen import format_tool_use_prompt, generate_tool_use_dataset
-from verirl.diagnostics import analyze_rollouts
-from verirl.rollout import (
+torch = pytest.importorskip("torch")
+
+from _tiny_lm import TinyCausalLM  # noqa: E402
+from verirl.algorithms.reference import FrozenModelReferenceManager  # noqa: E402
+from verirl.data.tool_use_gen import format_tool_use_prompt, generate_tool_use_dataset  # noqa: E402
+from verirl.diagnostics import analyze_rollouts  # noqa: E402
+from verirl.rollout import (  # noqa: E402
     RolloutSamplerConfig,
     append_rollouts,
     sample_group_rollouts,
 )
-from verirl.schema import RolloutValidationError, load_rollouts
-from verirl.verifiers.tool_use import ToolUseHeldoutEvaluator, ToolUseVerifier
+from verirl.schema import RolloutValidationError, load_rollouts  # noqa: E402
+from verirl.verifiers.tool_use import ToolUseHeldoutEvaluator, ToolUseVerifier  # noqa: E402
 
 
 class _TinyByteTok:

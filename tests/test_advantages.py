@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 import pytest
-import torch
 
-from verirl.algorithms import AdvantageConfig, compute_group_advantages
+torch = pytest.importorskip("torch")
+
+from verirl.algorithms import AdvantageConfig, compute_group_advantages  # noqa: E402
 
 
 def test_standard_grpo_vs_dr_grpo_and_scaling_invariance() -> None:

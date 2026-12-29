@@ -201,7 +201,55 @@ def test_cli_eval_then_diagnose_end_to_end(tmp_path: Path) -> None:
     assert "verifier_eval_mismatch" in diag_text
 
 
+def test_cli_eval_text_to_sql_then_diagnose_end_to_end(tmp_path: Path) -> None:
+    examples_dir = EXAMPLE_PATH.parent
+    tasks_path = examples_dir / "text_to_sql_tasks.jsonl"
+    preds_path = examples_dir / "text_to_sql_predictions_demo.jsonl"
+
+    eval_md = tmp_path / "sql_eval.md"
+    eval_json = tmp_path / "sql_eval.json"
+    rollouts_path = tmp_path / "sql_rollouts.jsonl"
+    diag_md = tmp_path / "sql_diag.md"
+
+    rc_eval = main(
+        [
+            "eval",
+            str(preds_path),
+            "--tasks",
+            str(tasks_path),
+            "--task",
+            "text_to_sql",
+            "--recipe",
+            "R2",
+            "--out-report",
+            str(eval_md),
+            "--json",
+            str(eval_json),
+            "--out-rollouts",
+            str(rollouts_path),
+        ]
+    )
+    assert rc_eval == 0
+    assert eval_md.exists() and eval_json.exists() and rollouts_path.exists()
+
+    summary = json.loads(eval_json.read_text(encoding="utf-8"))
+    assert summary["task_name"] == "text_to_sql"
+    assert summary["total_predictions"] == 72
+    assert summary["verifier_eval_mismatch_count"] > 0
+    assert summary["failure_category_counts"].get("false_positive_single_db", 0) > 0
+    assert summary["failure_category_counts"].get("unsafe_sql", 0) > 0
+
+    rc_diag = main(["diagnose", str(rollouts_path), "--out", str(diag_md)])
+    assert rc_diag == 0
+    diag_text = diag_md.read_text(encoding="utf-8")
+    assert "# VeriRL Diagnostic Report" in diag_text
+    assert "ALL_WRONG_AUX_AMPLIFICATION" in diag_text
+    assert "REWARD_SUCCESS_DIVERGENCE" in diag_text
+    assert "verifier_eval_mismatch" in diag_text
+
+
 def test_cli_train_sft_then_grpo_then_diagnose_on_cpu(tmp_path: Path) -> None:
+    pytest.importorskip("torch")
     sft_dir = tmp_path / "sft_out"
     grpo_dir = tmp_path / "grpo_out"
     sft_cfg = tmp_path / "sft.yaml"
@@ -387,6 +435,7 @@ def test_cli_compare_writes_md_and_json_and_handles_errors(
 
 
 def test_cli_train_correctness_aware_grpo_yaml_on_cpu(tmp_path: Path) -> None:
+    pytest.importorskip("torch")
     grpo_dir = tmp_path / "ca_grpo_out"
     grpo_cfg = tmp_path / "ca_grpo.yaml"
     grpo_cfg.write_text(

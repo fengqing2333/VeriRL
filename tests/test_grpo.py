@@ -4,11 +4,11 @@ from collections.abc import Sequence
 from pathlib import Path
 
 import pytest
-import torch
-from peft import LoraConfig, get_peft_model
 
-from _tiny_lm import TinyCausalLM
-from verirl.algorithms import (
+torch = pytest.importorskip("torch")
+
+from _tiny_lm import TinyCausalLM  # noqa: E402
+from verirl.algorithms import (  # noqa: E402
     AdvantageConfig,
     FrozenModelReferenceManager,
     GRPOConfig,
@@ -18,10 +18,10 @@ from verirl.algorithms import (
     setup_dual_adapter_policy,
     train_grpo,
 )
-from verirl.diagnostics import analyze_rollouts
-from verirl.rollout.sampler import RolloutSamplerConfig
-from verirl.schema import load_rollouts
-from verirl.verifiers.base import TaskExample, TrainingVerifier, VerifierResult
+from verirl.diagnostics import analyze_rollouts  # noqa: E402
+from verirl.rollout.sampler import RolloutSamplerConfig  # noqa: E402
+from verirl.schema import load_rollouts  # noqa: E402
+from verirl.verifiers.base import TaskExample, TrainingVerifier, VerifierResult  # noqa: E402
 
 
 class _SimpleWordTokenizer:
@@ -328,8 +328,11 @@ def test_grpo_reference_policy_managers_and_safety_guard() -> None:
         )
 
     # 2. DualAdapterReferenceManager works seamlessly with train_grpo
-    lora_cfg = LoraConfig(r=4, lora_alpha=8, target_modules=["q_proj", "v_proj"], bias="none")
-    sft_peft = get_peft_model(base, lora_cfg)
+    peft = pytest.importorskip("peft")
+    lora_cfg = peft.LoraConfig(
+        r=4, lora_alpha=8, target_modules=["q_proj", "v_proj"], bias="none"
+    )
+    sft_peft = peft.get_peft_model(base, lora_cfg)
     dual_mgr = setup_dual_adapter_policy(
         sft_peft,
         ref_adapter_name="ref",
@@ -350,7 +353,7 @@ def test_grpo_reference_policy_managers_and_safety_guard() -> None:
 
     # 3. MergedSFTReferenceManager works seamlessly with train_grpo
     base2 = TinyCausalLM(vocab_size=32, hidden_size=32, num_heads=4, num_layers=1, max_seq_len=64)
-    sft_peft2 = get_peft_model(base2, lora_cfg)
+    sft_peft2 = peft.get_peft_model(base2, lora_cfg)
     rl_model, merged_mgr = merge_sft_lora_and_init_rl_lora(
         sft_peft2,
         lora_cfg,
