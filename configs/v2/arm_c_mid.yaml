@@ -1,0 +1,61 @@
+# VeriRL v2.0 — Exploratory Dev Arm C_mid: R2 (false_call_penalty = -0.5) + strict verifier + Standard GRPO
+algorithm: grpo
+seed: 42
+device: cuda:0
+output_dir: runs/v2/dev/seed42/arm_C_mid
+
+model:
+  name_or_path: Qwen/Qwen2.5-1.5B-Instruct
+  dtype: bfloat16
+  gradient_checkpointing: true
+  sft_adapter_path: runs/v2/dev/seed42/sft/checkpoint
+  reference_mode: dual_adapter
+  lora:
+    enabled: true
+    r: 16
+    alpha: 32
+    dropout: 0.0
+
+data:
+  source: jsonl
+  path: runs/v2/data_frozen/train.jsonl
+
+verifier:
+  task: tool_use
+  recipe: R2
+  strict_verifier: true
+  format_weight: 0.2
+  false_call_penalty: -0.5
+  over_clarify_reward: 0.0
+  attach_evaluator: true
+
+training:
+  num_steps: 12
+  prompts_per_step: 2
+  num_generations: 4
+  generation_batch_size: 8
+  train_micro_batch_size: 2
+  inner_updates: 2
+  learning_rate: 2.0e-5
+  weight_decay: 0.0
+  max_grad_norm: 1.0
+  lr_scheduler: cosine
+  warmup_ratio: 0.05
+  clip_eps: 0.2
+  kl_coef: 0.04
+  kl_estimator: k3
+  std_norm: true
+  length_norm: true
+  zero_var_filter: none
+  correctness_aware: false
+  max_new_tokens: 128
+  max_prompt_tokens: 512
+  do_sample: true
+  temperature: 1.0
+  top_p: 1.0
+  top_k: 0
+  repetition_penalty: 1.0
+  chunk_size: 128
+  bf16: true
+  shuffle: false
+  save_checkpoint: true

@@ -305,18 +305,22 @@ def _trim_generated_tokens(
     eos_token_id: int | None,
     pad_token_id: int,
 ) -> tuple[int, ...]:
-    trimmed: list[int] = []
-    for tok in raw_tokens:
-        tok_int = int(tok)
-        if eos_token_id is not None and tok_int == eos_token_id:
-            trimmed.append(tok_int)
-            break
-        if pad_token_id != eos_token_id and tok_int == pad_token_id:
-            break
-        trimmed.append(tok_int)
-    if not trimmed and raw_tokens:
-        trimmed.append(int(raw_tokens[0]))
-    return tuple(trimmed)
+    """Trim right-side padding after EOS without cutting mid-sequence non-EOS pad tokens."""
+    ints = [int(tok) for tok in raw_tokens]
+    if not ints:
+        return ()
+
+    if eos_token_id is not None:
+        for idx, tok_int in enumerate(ints):
+            if tok_int == eos_token_id:
+                return tuple(ints[: idx + 1])
+
+    # No EOS encountered: strip only trailing right-side padding tokens (never mid-sequence)
+    end = len(ints)
+    if pad_token_id != eos_token_id:
+        while end > 1 and ints[end - 1] == pad_token_id:
+            end -= 1
+    return tuple(ints[:end])
 
 
 def _left_pad_prompt_batch(
@@ -536,6 +540,8 @@ def _generate_batched_completions(
                             gen_kwargs["temperature"] = max(config.temperature, 1e-5)
                             gen_kwargs["top_p"] = config.top_p
                             gen_kwargs["top_k"] = config.top_k
+                            gen_kwargs["typical_p"] = 1.0
+                            gen_kwargs["min_p"] = None
                         gen_ids = model.generate(**gen_kwargs)
                     else:
                         gen_ids = _generate_pure_pytorch_batch(

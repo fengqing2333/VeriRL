@@ -570,6 +570,7 @@ def train_grpo(
     | None = None,
     optimizer: torch.optim.Optimizer | None = None,
     device: torch.device | str | None = None,
+    step_callback: Callable[[int, nn.Module, RolloutBatch, Any], None] | None = None,
 ) -> GRPOTrainResult:
     """Run white-box GRPO / Dr.GRPO with explicit Reference / Old / Current policy separation.
 
@@ -953,6 +954,8 @@ def train_grpo(
             step_time_sec=step_sec,
         )
         history.append(metrics)
+        if step_callback is not None:
+            step_callback(step + 1, policy_model, batch_with_stats, adv_out)
 
     if out_dir is not None:
         metrics_path = out_dir / "metrics.jsonl"

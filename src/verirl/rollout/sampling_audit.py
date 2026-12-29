@@ -269,6 +269,8 @@ def verify_generation_logprob_alignment(
                             gen_kwargs["temperature"] = max(temperature, 1e-5)
                             gen_kwargs["top_p"] = top_p
                             gen_kwargs["top_k"] = top_k
+                            gen_kwargs["typical_p"] = 1.0
+                            gen_kwargs["min_p"] = None
                         gen_out = model.generate(**gen_kwargs)
                         gen_ids = gen_out.sequences
                         step_scores = [s.detach().cpu() for s in gen_out.scores]

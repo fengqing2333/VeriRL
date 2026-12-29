@@ -184,15 +184,15 @@ def recompute_rewards_and_advantages(
     active_specs = list(default_v2_recompute_specs() if specs is None else specs)
     evaluator = ToolUseHeldoutEvaluator()
 
-    # Pre-evaluate strict held-out ground truth once per cached candidate
-    strict_eval_by_prompt: dict[str, list[dict[str, Any]]] = {}
+    # Pre-evaluate strict held-out ground truth per cached group index (never overwrite duplicates)
+    strict_eval_per_group: list[list[dict[str, Any]]] = []
     for grp in cached_groups:
         if grp.prompt_id not in task_map:
             raise KeyError(f"Cached candidate references unknown prompt_id {grp.prompt_id!r}.")
         ex = task_map[grp.prompt_id]
-        strict_eval_by_prompt[grp.prompt_id] = [
-            evaluator.evaluate(ex, comp).to_dict() for comp in grp.completions
-        ]
+        strict_eval_per_group.append(
+            [evaluator.evaluate(ex, comp).to_dict() for comp in grp.completions]
+        )
 
     spec_results: list[dict[str, Any]] = []
     for spec in active_specs:
@@ -219,10 +219,10 @@ def recompute_rewards_and_advantages(
         error_tag_counts: Counter[str] = Counter()
 
         thresh = spec.advantage_config.task_success_threshold
-        for grp in cached_groups:
+        for grp_idx, grp in enumerate(cached_groups):
             ex = task_map[grp.prompt_id]
             v_results = [verifier.score(ex, comp) for comp in grp.completions]
-            e_dicts = strict_eval_by_prompt[grp.prompt_id]
+            e_dicts = strict_eval_per_group[grp_idx]
 
             task_r = [v.task_reward for v in v_results]
             aux_r = [float(sum(v.aux_rewards.values())) for v in v_results]

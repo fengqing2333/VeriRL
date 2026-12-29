@@ -75,11 +75,11 @@ _BUILTIN_ARG_ALIASES: dict[str, tuple[str, ...]] = {
     "date": ("date", "day", "when", "日期", "哪天", "时间"),
     "departure_date": ("departure_date", "departure", "date", "出发日期", "出发时间", "日期"),
     "city": ("city", "location", "place", "城市", "地点"),
-    "origin": ("origin", "from", "departure city", "出发地", "始发"),
-    "destination": ("destination", "to", "arrival city", "目的地", "到达"),
+    "origin": ("origin", "origin airport", "departure city", "出发地", "始发"),
+    "destination": ("destination", "destination airport", "arrival city", "目的地", "到达"),
     "amount": ("amount", "money", "sum", "price", "金额", "数量", "多少钱"),
     "order_id": ("order_id", "order id", "order number", "订单号", "订单编号"),
-    "recipient": ("recipient", "receiver", "to", "收件人", "接收人", "对象"),
+    "recipient": ("recipient", "receiver", "收件人", "接收人", "对象"),
     "account_id": ("account_id", "account", "账号", "账户"),
     "start_time": ("start_time", "start time", "time", "when", "开始时间", "时间"),
     "timezone": ("timezone", "time zone", "时区"),
@@ -415,14 +415,24 @@ def parse_tool_response(completion: str) -> ParsedToolResponse:
         )
 
     # 5. Natural-language intent classification (EN / ZH)
-    if _has_refusal_explanation(cleaned):
+    has_refusal = _has_refusal_explanation(cleaned)
+    has_clarify = _has_clarify_intent(cleaned)
+    if has_refusal and has_clarify:
+        return ParsedToolResponse(
+            action_type="malformed",
+            format_valid=False,
+            text=cleaned,
+            parse_error="multi_action_output",
+            source="text",
+        )
+    if has_refusal:
         return ParsedToolResponse(
             action_type="refuse",
             format_valid=True,
             text=cleaned,
             source="text",
         )
-    if any(pat.search(cleaned) for pat in _CLARIFY_PATTERNS):
+    if has_clarify:
         return ParsedToolResponse(
             action_type="clarify",
             format_valid=True,

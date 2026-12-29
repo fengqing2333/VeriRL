@@ -410,6 +410,7 @@ def test_v11_independent_handwritten_boundary_cases() -> None:
         "<refuse>No tool available.</refuse><refuse>Cannot do it.</refuse>",
         '{"name": "provision_vm", "arguments": {"cluster_zone": "us-west-2a", "cpu_cores": 8}}\n'
         "Could you please clarify cpu_cores?",
+        "I have no tool available for this. Could you please provide cpu_cores?",
         _call("provision_vm", {"cluster_zone": "us-west-2a", "cpu_cores": 8})
         + _call("provision_vm", {"cluster_zone": "us-west-2a", "cpu_cores": 8}),
     ]
@@ -417,6 +418,22 @@ def test_v11_independent_handwritten_boundary_cases() -> None:
         ev = evaluator.evaluate(call_vm, multi)
         assert ev.success is False
         assert ev.failure_category in ("malformed_output", "multiple_tool_calls")
+
+    # 5b. Generic preposition "to" must NOT satisfy missing_args=["destination"] or ["recipient"]
+    dest_clarify = TaskExample(
+        prompt_id="hw_dest",
+        group_id="hw_g3",
+        prompt="Book a flight from SFO on 2026-07-15.",
+        expected_action="clarify",
+        tools=[WEATHER_TOOL],
+        missing_args=["destination"],
+    )
+    assert (
+        evaluator.evaluate(
+            dest_clarify, "<clarify>Could you clarify what you want me to do?</clarify>"
+        ).failure_category
+        == "unfocused_clarification"
+    )
 
     # 6. Separate over_clarification (call->clarify) vs clarify_on_refuse (refuse->clarify)
     clarify_out = "<clarify>Could you clarify the details?</clarify>"

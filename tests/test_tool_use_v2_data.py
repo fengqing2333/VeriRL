@@ -46,17 +46,20 @@ def test_v2_default_splits_counts_balance_zero_leakage_and_determinism() -> None
 
     # Zero within-split duplicates and zero cross-split overlaps across all keys
     assert bundle_a.audit.uniqueness["within_split_duplicates"] == {
+        "prompt_text_only": 0,
         "order_invariant": 0,
         "formatted_input": 0,
         "truncated_tokens": 0,
     }
     assert bundle_a.audit.cross_split_overlaps == {
         "scenario_signature": 0,
+        "prompt_text_only": 0,
         "order_invariant": 0,
         "formatted_input": 0,
         "truncated_tokens": 0,
     }
     assert bundle_a.audit.uniqueness["global_total_examples"] == 600
+    assert bundle_a.audit.uniqueness["global_unique_prompt_text_only"] == 600
     assert bundle_a.audit.uniqueness["global_unique_order_invariant"] == 600
     assert bundle_a.audit.uniqueness["global_unique_formatted_inputs"] == 600
     assert bundle_a.audit.uniqueness["global_unique_truncated_tokens"] == 600

@@ -1092,6 +1092,61 @@ V2_REFUSE_PROMPTS_EN: tuple[str, ...] = (
     "Reboot the physical network switch in the basement rack.",
     "Replace the toner cartridge alert on the hallway copier.",
     "Order business cards printed on matte cotton stock.",
+    "Schedule a chimney sweep for my cottage next Friday.",
+    "Order fresh sushi platters for the Friday team lunch.",
+    "Adjust the aquarium heater temperature to 26 degrees.",
+    "Activate the lawn irrigation valves in the front yard.",
+    "Calibrate the color profile on my studio reference monitor.",
+    "Export my entire browser bookmark tree to an encrypted USB.",
+    "Run a full BIOS firmware update on my desktop motherboard.",
+    "Configure port forwarding rules on my office firewall.",
+    "Reserve a campsite at Yosemite National Park for July.",
+    "Book a private pottery workshop for six guests on Sunday.",
+    "Order replacement HEPA filters for the hallway purifier.",
+    "Schedule a piano tuning visit for my apartment next week.",
+    "Submit a warranty claim for my cracked tablet screen.",
+    "Request a new library card from the municipal library.",
+    "Transfer loyalty points from my hotel account to an airline.",
+    "Buy a monthly commuter rail pass for zone three.",
+    "Register my dog for the neighborhood obedience class.",
+    "Send my winter coat to the dry cleaner pickup service.",
+    "Order a custom-framed print of my landscape photograph.",
+    "Rent a cargo van for moving furniture this Saturday.",
+    "Book a dog walker for Wednesday afternoon.",
+    "Set the kitchen slow cooker to keep-warm mode.",
+    "Dim the patio string lights to twenty percent brightness.",
+    "Close the motorized garage door at my house.",
+    "Start the washing machine on the delicate cycle.",
+    "Check the battery charge level of my cordless drill.",
+    "Trigger the attic exhaust fan for thirty minutes.",
+    "Record a voice memo on my handheld field recorder.",
+    "Rip my audio CD collection into lossless FLAC files.",
+    "Create a bootable Linux recovery image on my SD card.",
+    "Partition the secondary hard drive on my workstation.",
+    "Benchmark the read speed of my RAID storage array.",
+    "Compile the C++ kernel module on my local machine.",
+    "Publish a new mobile app build to the public app store.",
+    "Purchase ten kilowatts of rooftop solar offset credits.",
+    "Open a high-yield savings account at a retail bank.",
+    "Dispute an unrecognized restaurant charge on my statement.",
+    "Set up automatic monthly rent payments to my landlord.",
+    "Order foreign currency banknotes for airport pickup.",
+    "Ship my skis ahead to the mountain resort locker.",
+    "Reserve a tennis court at the community recreation center.",
+    "Sign me up for the city half-marathon in October.",
+    "Enroll my child in the summer swimming camp.",
+    "Renew my vehicle registration sticker online.",
+    "Schedule a smog emissions inspection for my hybrid car.",
+    "Book a mobile windshield repair technician to my driveway.",
+    "Order a spare mechanical keyboard switch tester kit.",
+    "Laser-engrave my initials onto this stainless steel flask.",
+    "Bind and laminate fifty copies of the training handbook.",
+    "Deliver a fruit basket to the reception desk tomorrow.",
+    "Switch the smart humidifier in the nursery to night mode.",
+    "Mute the doorbell chime on the upstairs intercom panel.",
+    "Play white noise through the bedroom ceiling speaker.",
+    "Check the soil moisture sensor in the greenhouse bed.",
+    "Lock the smart padlock on my backyard tool shed.",
 )
 
 V2_REFUSE_PROMPTS_ZH: tuple[str, ...] = (
@@ -1170,6 +1225,61 @@ V2_REFUSE_PROMPTS_ZH: tuple[str, ...] = (
     "重启地下室机柜里的物理网络交换机。",
     "重置走廊复印机上的碳粉余量告警状态。",
     "下单印刷两百张棉质哑光个人名片。",
+    "帮我的乡间小屋预约下周五清理烟囱。",
+    "为周五团队午餐预订几份新鲜寿司拼盘。",
+    "把水族箱加热棒温度调节到26摄氏度。",
+    "开启前院草坪的自动喷灌电磁阀。",
+    "校准我工作室参考显示器的色彩配置文件。",
+    "把浏览器全部书签导出到加密U盘里。",
+    "给我台式机主板执行完整的BIOS固件升级。",
+    "在办公室防火墙上配置新的端口转发规则。",
+    "预订七月份优胜美地国家公园的露营地。",
+    "为六位客人预约周日的私人陶艺体验课。",
+    "给走廊空气净化器下单更换HEPA滤网。",
+    "帮我公寓里的钢琴预约下周上门调音。",
+    "为我摔裂的平板屏幕提交官方保修申请。",
+    "向市政图书馆申请办理一张新的借书证。",
+    "把我酒店账户里的积分兑换成航空里程。",
+    "购买一张三区通勤铁路的月票。",
+    "帮我的宠物狗报名社区服从训练课程。",
+    "预约干洗店上门取走我的冬季大衣。",
+    "把我的风景摄影作品定制装裱成画框。",
+    "这周六租一辆厢式货车用来搬运家具。",
+    "预约周三下午上门帮忙遛狗的服务。",
+    "把厨房里的慢炖锅切换到保温模式。",
+    "将露台串灯的亮度调暗到百分之二十。",
+    "远程关闭我家车库的电动卷帘门。",
+    "用轻柔洗模式启动家里的滚筒洗衣机。",
+    "查看我无线电钻电池的当前剩余电量。",
+    "开启阁楼排风扇持续通风三十分钟。",
+    "用我的手持录音机录制一段语音备忘录。",
+    "把我收藏的音乐CD抓轨成无损FLAC文件。",
+    "在SD卡上制作一个可启动的Linux恢复镜像。",
+    "对我工作站上的第二块硬盘重新分区。",
+    "测试我本地RAID磁盘阵列的顺序读取速度。",
+    "在我的本机环境编译这个C++内核模块。",
+    "把新的移动端应用安装包发布到公开商店。",
+    "购买十千瓦的屋顶光伏绿色电力抵消额度。",
+    "在零售银行帮我新开一个高息储蓄账户。",
+    "对账单上一笔陌生餐厅消费发起拒付申诉。",
+    "设置每月自动向房东银行账户支付房租。",
+    "预订机场柜台自提的外币现钞兑换服务。",
+    "把我的滑雪板提前托运到雪场寄存柜。",
+    "在社区文体中心预订一片室内网球场。",
+    "替我报名参加十月份的城市半程马拉松。",
+    "帮我家孩子报名今年的暑期游泳训练营。",
+    "在线办理我名下车辆的年度年检贴纸续期。",
+    "为我的混动汽车预约尾气排放检测。",
+    "预约移动技师到我家车道修补前挡风玻璃。",
+    "网购一套机械键盘轴体试轴器套装。",
+    "用激光雕刻机在这个不锈钢保温杯上刻字。",
+    "把培训手册装订并覆膜制作五十本。",
+    "明天上午往前台送一个新鲜水果篮。",
+    "把婴儿房的智能加湿器切换到夜间静音模式。",
+    "将楼上室内对讲机面板的门铃铃声静音。",
+    "通过卧室吸顶音箱播放助眠白噪音。",
+    "读取温室种植床里土壤湿度传感器的数值。",
+    "远程锁上我家后院工具棚的智能挂锁。",
 )
 
 V2_DISTRACTOR_WRAPPERS_EN: tuple[str, ...] = (
@@ -1301,6 +1411,62 @@ def _order_invariant_example_key(example: TaskExample) -> str:
         sort_keys=True,
     )
     return _sha256_text(payload)
+
+
+def _prompt_text_only_key(example: TaskExample) -> str:
+    """Decoy-independent hash of (expected_action, normalized user prompt text)."""
+    payload = json.dumps(
+        {
+            "expected_action": example.expected_action,
+            "prompt": _normalize_text(example.prompt),
+        },
+        ensure_ascii=False,
+        sort_keys=True,
+    )
+    return _sha256_text(payload)
+
+
+def _canonical_clarify_visible_key(
+    tool_name: str,
+    missing_arg: str,
+    arg_values: Mapping[str, Any],
+) -> str:
+    """Language- and decoy-independent key of the visible arguments in a clarify prompt."""
+    visible_items = sorted(
+        (k, str(v).strip().lower()) for k, v in arg_values.items() if k != missing_arg
+    )
+    return "clarify_vis:" + _sha256_text(
+        json.dumps(
+            {"tool": tool_name, "missing_arg": missing_arg, "visible_args": visible_items},
+            ensure_ascii=False,
+            sort_keys=True,
+        )
+    )
+
+
+def _build_refuse_scenario_lookup() -> dict[str, str]:
+    """Map every normalized EN and ZH refuse prompt to its language-independent scenario ID."""
+    lookup: dict[str, str] = {}
+    for idx, text in enumerate(V2_REFUSE_PROMPTS_EN):
+        lookup[_normalize_text(text)] = f"refuse_scenario:{idx}"
+    for idx, text in enumerate(V2_REFUSE_PROMPTS_ZH):
+        lookup[_normalize_text(text)] = f"refuse_scenario:{idx}"
+    return lookup
+
+
+_REFUSE_SCENARIO_LOOKUP: dict[str, str] = _build_refuse_scenario_lookup()
+
+
+def _canonical_refuse_scenario_key(refuse_prompt: str, template_id: Any = None) -> str:
+    """Return language-independent refusal scenario signature across EN/ZH translations."""
+    norm = _normalize_text(refuse_prompt)
+    if norm in _REFUSE_SCENARIO_LOOKUP:
+        return _REFUSE_SCENARIO_LOOKUP[norm]
+    if isinstance(template_id, str) and template_id.startswith("refuse:"):
+        parts = template_id.split(":")
+        if len(parts) == 3 and parts[2].isdigit():
+            return f"refuse_scenario:{parts[2]}"
+    return "refuse_text:" + _sha256_text(norm)
 
 
 def _formatted_input_key(example: TaskExample) -> str:
@@ -1460,14 +1626,17 @@ def audit_tool_use_v2_splits(
 
     # Uniqueness & cross-split overlap registries
     seen_order_inv: dict[str, tuple[str, str]] = {}
+    seen_prompt_only: dict[str, tuple[str, str]] = {}
     seen_formatted: dict[str, tuple[str, str]] = {}
     seen_trunc_tok: dict[str, tuple[str, str]] = {}
     seen_scenario_sig: dict[str, tuple[str, str]] = {}
 
     within_dup_order_inv = 0
+    within_dup_prompt_only = 0
     within_dup_formatted = 0
     within_dup_trunc_tok = 0
     cross_overlap_order_inv = 0
+    cross_overlap_prompt_only = 0
     cross_overlap_formatted = 0
     cross_overlap_trunc_tok = 0
     cross_overlap_scenario = 0
@@ -1487,6 +1656,7 @@ def audit_tool_use_v2_splits(
     for split_name in split_names:
         examples = splits[split_name]
         s_order_inv: set[str] = set()
+        s_prompt_only: set[str] = set()
         s_formatted: set[str] = set()
         s_trunc_tok: set[str] = set()
         s_scenario_sigs: set[str] = set()
@@ -1521,12 +1691,30 @@ def audit_tool_use_v2_splits(
                     in_domain_args.update(props.keys())
 
             oi_key = _order_invariant_example_key(ex)
+            po_key = _prompt_text_only_key(ex)
             fmt_key = _formatted_input_key(ex)
             tok_key, raw_len, was_trunc = _truncated_token_key(ex, encode_fn, max_prompt_tokens)
             tok_lengths.append(raw_len)
             if was_trunc:
                 s_truncated += 1
                 total_truncated += 1
+
+            if po_key in s_prompt_only:
+                within_dup_prompt_only += 1
+                errors.append(
+                    f"Within-split prompt-text duplicate (decoy-independent) in "
+                    f"{split_name}: {ex.prompt_id}"
+                )
+            elif po_key in seen_prompt_only:
+                cross_overlap_prompt_only += 1
+                prev_split, prev_pid = seen_prompt_only[po_key]
+                errors.append(
+                    f"Cross-split prompt-text leakage (decoy-independent): "
+                    f"{split_name}/{ex.prompt_id} matches {prev_split}/{prev_pid}"
+                )
+            else:
+                seen_prompt_only[po_key] = (split_name, ex.prompt_id)
+            s_prompt_only.add(po_key)
 
             if oi_key in s_order_inv:
                 within_dup_order_inv += 1
@@ -1610,7 +1798,8 @@ def audit_tool_use_v2_splits(
             by_pos[pos_str] += 1
             by_cell[f"{primary_tool}|{lang}|pos{pos_str}"] += 1
 
-            # Check scenario-level signature across splits (call args + refuse prompt)
+            # Check scenario-level signatures across splits:
+            # (1) call args, (2) visible-arg clarify scenario, (3) language-independent refuse ID
             call_ex = next((e for e in g_exs if e.expected_action == "call"), None)
             if call_ex is not None and call_ex.expected_call is not None:
                 c_sig = _canonical_call_scenario_key(
@@ -1630,17 +1819,41 @@ def audit_tool_use_v2_splits(
                     seen_scenario_sig[c_sig] = (split_name, gid)
                 s_scenario_sigs.add(c_sig)
 
+                clarify_ex = next((e for e in g_exs if e.expected_action == "clarify"), None)
+                if clarify_ex is not None and clarify_ex.missing_args:
+                    cv_sig = _canonical_clarify_visible_key(
+                        str(call_ex.expected_call["name"]),
+                        str(clarify_ex.missing_args[0]),
+                        call_ex.expected_call["arguments"],
+                    )
+                    if cv_sig in s_scenario_sigs:
+                        errors.append(
+                            f"Duplicate visible-arg clarify scenario in {split_name}/{gid}"
+                        )
+                    elif cv_sig in seen_scenario_sig:
+                        cross_overlap_scenario += 1
+                        prev_split, prev_gid = seen_scenario_sig[cv_sig]
+                        errors.append(
+                            f"Cross-split visible-arg clarify scenario leakage: "
+                            f"{split_name}/{gid} matches {prev_split}/{prev_gid}"
+                        )
+                    else:
+                        seen_scenario_sig[cv_sig] = (split_name, gid)
+                    s_scenario_sigs.add(cv_sig)
+
             refuse_ex = next((e for e in g_exs if e.expected_action == "refuse"), None)
             if refuse_ex is not None:
-                r_sig = "refuse:" + _sha256_text(_normalize_text(refuse_ex.prompt))
+                r_sig = _canonical_refuse_scenario_key(
+                    refuse_ex.prompt, refuse_ex.metadata.get("template_id")
+                )
                 if r_sig in s_scenario_sigs:
                     errors.append(f"Duplicate refuse scenario in {split_name}/{gid}")
                 elif r_sig in seen_scenario_sig:
                     cross_overlap_scenario += 1
                     prev_split, prev_gid = seen_scenario_sig[r_sig]
                     errors.append(
-                        f"Cross-split refuse scenario leakage: {split_name}/{gid} "
-                        f"matches {prev_split}/{prev_gid}"
+                        f"Cross-split language-independent refuse scenario leakage: "
+                        f"{split_name}/{gid} matches {prev_split}/{prev_gid}"
                     )
                 else:
                     seen_scenario_sig[r_sig] = (split_name, gid)
@@ -1680,6 +1893,7 @@ def audit_tool_use_v2_splits(
 
         per_split_uniqueness[split_name] = {
             "total_examples": len(examples),
+            "unique_prompt_text_only": len(s_prompt_only),
             "unique_order_invariant": len(s_order_inv),
             "unique_formatted_inputs": len(s_formatted),
             "unique_truncated_tokens": len(s_trunc_tok),
@@ -1728,10 +1942,12 @@ def audit_tool_use_v2_splits(
     uniqueness_summary = {
         "per_split": per_split_uniqueness,
         "global_total_examples": sum(split_counts.values()),
+        "global_unique_prompt_text_only": len(seen_prompt_only),
         "global_unique_order_invariant": len(seen_order_inv),
         "global_unique_formatted_inputs": len(seen_formatted),
         "global_unique_truncated_tokens": len(seen_trunc_tok),
         "within_split_duplicates": {
+            "prompt_text_only": within_dup_prompt_only,
             "order_invariant": within_dup_order_inv,
             "formatted_input": within_dup_formatted,
             "truncated_tokens": within_dup_trunc_tok,
@@ -1739,6 +1955,7 @@ def audit_tool_use_v2_splits(
     }
     cross_split_overlaps = {
         "scenario_signature": cross_overlap_scenario,
+        "prompt_text_only": cross_overlap_prompt_only,
         "order_invariant": cross_overlap_order_inv,
         "formatted_input": cross_overlap_formatted,
         "truncated_tokens": cross_overlap_trunc_tok,
@@ -1825,16 +2042,18 @@ def generate_tool_use_v2_splits(
 
     # Global collision trackers shared across ALL four splits to enforce zero leakage.
     used_call_scenarios: set[str] = set()
+    used_clarify_visible_scenarios: set[str] = set()
     used_refuse_scenarios: set[str] = set()
+    used_prompt_text_only: set[str] = set()
     used_order_inv: set[str] = set()
     used_formatted: set[str] = set()
     used_trunc_tok: set[str] = set()
 
-    # Track unused refuse indices per language for efficient collision-free sampling.
-    avail_refuse_en = list(range(len(en_refuse_pool)))
-    avail_refuse_zh = list(range(len(zh_refuse_pool)))
-    rng.shuffle(avail_refuse_en)
-    rng.shuffle(avail_refuse_zh)
+    # Language-independent refusal scenario indices: once scenario idx is used in EN or ZH,
+    # its translation in the other language can NEVER appear in any other group or split.
+    n_aligned_refuse = min(len(en_refuse_pool), len(zh_refuse_pool))
+    avail_refuse_ids = list(range(n_aligned_refuse))
+    rng.shuffle(avail_refuse_ids)
 
     split_specs: tuple[tuple[str, int, tuple[ToolSchemaSpec, ...], str], ...] = (
         ("train", train_groups, id_pool, "in_domain"),
@@ -1858,7 +2077,6 @@ def generate_tool_use_v2_splits(
                 raise ValueError(f"Pool for {split_name} needs at least 2 tools for position test.")
 
             refuse_pool = en_refuse_pool if lang == "en" else zh_refuse_pool
-            avail_refuse = avail_refuse_en if lang == "en" else avail_refuse_zh
 
             accepted_group: list[TaskExample] | None = None
             accepted_meta: dict[str, Any] | None = None
@@ -1882,12 +2100,27 @@ def generate_tool_use_v2_splits(
                     )
                     continue
 
-                if avail_refuse:
-                    ref_idx = avail_refuse[-1]
+                clarify_map = (
+                    schema.clarify_templates_en if lang == "en" else schema.clarify_templates_zh
+                )
+                missing_arg_name = sorted(clarify_map.keys())[rng.randrange(len(clarify_map))]
+                clarify_vis_sig = _canonical_clarify_visible_key(
+                    schema.name, missing_arg_name, arg_values
+                )
+                if clarify_vis_sig in used_clarify_visible_scenarios:
+                    recent_conflicts.append(
+                        f"attempt={attempt}: clarify_visible collision on "
+                        f"{schema.name}/{missing_arg_name}"
+                    )
+                    continue
+
+                if avail_refuse_ids:
+                    ref_idx = avail_refuse_ids[-1]
                 else:
                     ref_idx = rng.randrange(len(refuse_pool))
                 refuse_prompt = refuse_pool[ref_idx]
-                refuse_sig = "refuse:" + _sha256_text(_normalize_text(refuse_prompt))
+                refuse_tpl_id = f"refuse:{lang}:{ref_idx}"
+                refuse_sig = _canonical_refuse_scenario_key(refuse_prompt, refuse_tpl_id)
                 if refuse_sig in used_refuse_scenarios:
                     recent_conflicts.append(
                         f"attempt={attempt}: refuse_scenario collision ({lang} idx={ref_idx})"
@@ -1902,10 +2135,6 @@ def generate_tool_use_v2_splits(
                 call_prompt = call_templates[call_tpl_idx].format(**arg_values)
                 call_gold = _make_call_gold(schema.name, arg_values)
 
-                clarify_map = (
-                    schema.clarify_templates_en if lang == "en" else schema.clarify_templates_zh
-                )
-                missing_arg_name = sorted(clarify_map.keys())[rng.randrange(len(clarify_map))]
                 missing_arg_spec = next(a for a in schema.args if a.name == missing_arg_name)
                 clarify_templates = clarify_map[missing_arg_name]
                 clarify_tpl_idx = rng.randrange(len(clarify_templates))
@@ -2036,16 +2265,21 @@ def generate_tool_use_v2_splits(
                     ),
                 ]
 
-                # Check all 3 per-example keys within the candidate group and globally.
+                # Check all 4 per-example keys within the candidate group and globally.
+                g_po: set[str] = set()
                 g_oi: set[str] = set()
                 g_fmt: set[str] = set()
                 g_tok: set[str] = set()
                 collision_reason: str | None = None
 
                 for ex in candidate_group:
+                    po_k = _prompt_text_only_key(ex)
                     oi_k = _order_invariant_example_key(ex)
                     fmt_k = _formatted_input_key(ex)
                     tok_k, _, _ = _truncated_token_key(ex, encode_fn, max_prompt_tokens)
+                    if po_k in used_prompt_text_only or po_k in g_po:
+                        collision_reason = f"prompt_text_only collision on {ex.prompt_id}"
+                        break
                     if oi_k in used_order_inv or oi_k in g_oi:
                         collision_reason = f"order_invariant collision on {ex.prompt_id}"
                         break
@@ -2055,6 +2289,7 @@ def generate_tool_use_v2_splits(
                     if tok_k in used_trunc_tok or tok_k in g_tok:
                         collision_reason = f"truncated_tokens collision on {ex.prompt_id}"
                         break
+                    g_po.add(po_k)
                     g_oi.add(oi_k)
                     g_fmt.add(fmt_k)
                     g_tok.add(tok_k)
@@ -2064,10 +2299,12 @@ def generate_tool_use_v2_splits(
                     continue
 
                 # Commit group atomically.
-                if avail_refuse:
-                    avail_refuse.pop()
+                if avail_refuse_ids:
+                    avail_refuse_ids.pop()
                 used_call_scenarios.add(call_sig)
+                used_clarify_visible_scenarios.add(clarify_vis_sig)
                 used_refuse_scenarios.add(refuse_sig)
+                used_prompt_text_only.update(g_po)
                 used_order_inv.update(g_oi)
                 used_formatted.update(g_fmt)
                 used_trunc_tok.update(g_tok)
