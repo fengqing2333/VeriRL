@@ -44,20 +44,21 @@
 
 ---
 
-## v0.2 — 可插拔 Verifier 协议 & 强弱双评测架构（Tool-Use 插件）
+## v0.2 — 可插拔 Verifier 协议 & 强弱双评测架构（Tool-Use 插件）[已完成 — `v0.2.0`]
 
 **目标**：建立「Training Verifier（训练给分）」与「Held-out Evaluator（独立判真）」分离的插件架构，切入结构化工具调用场景中真实存在的三态决策痛点（在抑制缺参误调用的同时，避免模型滑向完整请求过度追问与懒惰拒答）。
 
 ### 范围与交付
-- `src/verirl/verifiers/base.py`：统一 `TrainingVerifier`（返回分项 reward + `action_type` + `error_tag`）与 `HeldoutEvaluator`（返回端到端真值与行为分类指标：Correct Call、False Call、Over-Clarification、False Refusal、Group Success）。
-- `src/verirl/verifiers/tool_use.py`：首发工具调用三态插件：
+- [x] `src/verirl/verifiers/base.py`：统一 `TrainingVerifier`（返回分项 reward + `action_type` + `error_tag`）与 `HeldoutEvaluator`（返回端到端真值与行为分类指标：Correct Call、False Call、Over-Clarification、False Refusal、Group Success）。
+- [x] `src/verirl/verifiers/tool_use.py`：首发工具调用三态插件：
   - 支持直接调用（完整参数）、缺参追问、无可用工具拒答三态判定；
   - 内置 4 套可配置训练奖励配方（`R0` 纯任务正确性、`R1` 正确性+格式、`R2` 正确性+格式+误调用惩罚、`R3` 正确性门控辅助奖励），用于后续受控对照；
   - 支持反事实一致性检查（Counterfactual Consistency：在无关编号/表述扰动前后检测决策是否翻转）。
+- [x] `src/verirl/verifiers/evaluation.py` & `verirl eval` CLI：输出 `Verifier Score vs Held-out Metrics` 差异报告并支持 `--out-rollouts` 直接串联 `verirl diagnose`。
 
 ### 验收门禁
-- 构造覆盖格式刷分、虚假参数抄写、过度追问、懒惰拒答、合法边界调用的单元测试集，确保 Verifier 与 Evaluator 行为 100% 确定；
-- 可离线对模型预测 JSONL 一键输出 `Verifier Score vs Held-out Metrics` 差异报告。
+- [x] 构造覆盖格式刷分、虚假参数抄写、过度追问、懒惰拒答、合法边界调用的单元测试集，确保 Verifier 与 Evaluator 行为 100% 确定；
+- [x] 可离线对模型预测 JSONL 一键输出 `Verifier Score vs Held-out Metrics` 差异报告。
 
 ---
 

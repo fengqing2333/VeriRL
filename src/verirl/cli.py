@@ -11,7 +11,16 @@ import yaml
 from verirl import __version__
 from verirl.adapters import convert_generic_jsonl, convert_trl_jsonl
 from verirl.diagnostics import DiagnosticConfig, analyze_rollouts, write_report
-from verirl.schema import RolloutValidationError, load_rollouts
+from verirl.schema import RolloutValidationError, dump_rollouts, load_rollouts
+from verirl.verifiers import (
+    VALID_RECIPES,
+    evaluate_predictions,
+    get_evaluator,
+    get_verifier,
+    load_predictions,
+    load_task_examples,
+    write_eval_report,
+)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -84,6 +93,45 @@ def build_parser() -> argparse.ArgumentParser:
         help="Optional group size (completions per prompt) for the trl adapter.",
     )
 
+    eval_parser = subparsers.add_parser(
+        "eval",
+        help="Audit model predictions with paired Training Verifier and Held-out Evaluator.",
+    )
+    eval_parser.add_argument("predictions", help="Path to model predictions JSONL file.")
+    eval_parser.add_argument("--tasks", required=True, help="Path to task examples JSONL file.")
+    eval_parser.add_argument(
+        "--task",
+        default="tool_use",
+        help="Registered verifier/evaluator plugin name (default: tool_use).",
+    )
+    eval_parser.add_argument(
+        "--recipe",
+        choices=list(VALID_RECIPES),
+        default="R1",
+        help="Training reward recipe for the verifier (default: R1).",
+    )
+    eval_parser.add_argument(
+        "--out-report",
+        default=None,
+        help="Optional Markdown evaluation report output path.",
+    )
+    eval_parser.add_argument(
+        "--json",
+        dest="json_out",
+        default=None,
+        help="Optional structured JSON evaluation summary output path.",
+    )
+    eval_parser.add_argument(
+        "--out-rollouts",
+        default=None,
+        help="Optional path to export standardized rollouts.jsonl for 'verirl diagnose'.",
+    )
+    eval_parser.add_argument(
+        "--strict-verifier",
+        action="store_true",
+        help="Use strict mode inside the Training Verifier instead of default weak verifier.",
+    )
+
     train_parser = subparsers.add_parser(
         "train",
         help="Run single-GPU white-box post-training (SFT / DPO / GRPO) from a YAML config.",
@@ -146,6 +194,29 @@ def _cmd_convert(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_eval(args: argparse.Namespace) -> int:
+    try:
+        tasks = load_task_examples(args.tasks)
+        predictions = load_predictions(args.predictions)
+        verifier = get_verifier(
+            args.task,
+            recipe=args.recipe,
+            strict_verifier=args.strict_verifier,
+        )
+        evaluator = get_evaluator(args.task)
+        summary, rollouts = evaluate_predictions(tasks, predictions, verifier, evaluator)
+        if args.out_rollouts is not None:
+            dump_rollouts(rollouts, args.out_rollouts)
+        markdown = write_eval_report(summary, md_path=args.out_report, json_path=args.json_out)
+    except (FileNotFoundError, KeyError, RolloutValidationError, ValueError, TypeError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+
+    if args.out_report is None:
+        print(markdown, end="")
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -159,6 +230,9 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.command == "convert":
         return _cmd_convert(args)
+
+    if args.command == "eval":
+        return _cmd_eval(args)
 
     raise NotImplementedError(
         f"Command '{args.command}' is scheduled in docs/ROADMAP.md and not implemented yet."

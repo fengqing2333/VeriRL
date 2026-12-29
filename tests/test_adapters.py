@@ -218,3 +218,37 @@ def test_generic_adapter_handles_null_yaml_sections(tmp_path: Path) -> None:
     )
     assert len(rec) == 1
 
+
+def test_trl_callback_on_log_sequence_no_duplicate_keys(tmp_path: Path) -> None:
+    out_path = tmp_path / "seq_cb.jsonl"
+    cb = VeriRLTRLCallback(out_path)
+    state = SimpleNamespace(global_step=2)
+
+    cb.on_log(
+        args=None,
+        state=state,
+        control=None,
+        logs={
+            "rollouts": [
+                {"prompt": "p1", "completion": "a1", "reward": 1.0},
+                {"prompt": "p2", "completion": "a2", "reward": 0.0},
+            ]
+        },
+    )
+    cb.on_log(
+        args=None,
+        state=state,
+        control=None,
+        logs={
+            "rollouts": [
+                {"prompt": "p3", "completion": "a3", "reward": 1.0},
+                {"prompt": "p4", "completion": "a4", "reward": 0.0},
+            ]
+        },
+    )
+    loaded = load_rollouts(out_path)
+    assert len(loaded) == 4
+    assert len({r.primary_key for r in loaded}) == 4
+    assert all(r.step == 2 for r in loaded)
+
+

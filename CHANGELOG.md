@@ -2,6 +2,30 @@
 
 All notable changes to `VeriRL` will be documented in this file.
 
+## [0.2.0] - 2026-12-29
+
+### Added
+- **Pluggable Verifier / Evaluator Protocol & Registry (`src/verirl/verifiers/base.py`)**:
+  - Immutable, validated `TaskExample`, `VerifierResult`, and `EvalResult` dataclasses.
+  - Abstract base classes `TrainingVerifier` and `HeldoutEvaluator` with registry API (`register_verifier`, `get_verifier`, `register_evaluator`, `get_evaluator`, `list_verifiers`, `list_evaluators`).
+  - `load_task_examples` JSONL loader and `to_rollout_record` bridge producing strictly validated `v0.1` `RolloutRecord` objects.
+- **Tri-State Tool-Use Plugin (`src/verirl/verifiers/tool_use.py`)**:
+  - Deterministic bilingual (EN/ZH) response parser (`parse_tool_response`) supporting `<tool_call>`, `<clarify>`, `<refuse>`, fenced JSON blocks, bare JSON, and `<think>` stripping.
+  - Distractor literal/ID copy detector (`detect_copied_distractors`).
+  - `ToolUseVerifier` supporting `R0` (pure task correctness), `R1` (ungated format reward), `R2` (asymmetric false-call penalty vs over-clarification reward + format reward), and `R3` (correctness-gated auxiliary reward), with explicit `strict_verifier` toggle (default `False` to expose weak-verifier vs strong-evaluator gaps).
+  - Strict independent `ToolUseHeldoutEvaluator` auditing exact tool/argument schemas, hallucinated args, distractor copies, focused missing-argument clarification, and explicit refusal explanations.
+- **Aggregated Evaluation & Counterfactual Audit (`src/verirl/verifiers/evaluation.py`)**:
+  - `PredictionRecord`, `load_predictions`, `EvalSummary`, `evaluate_predictions`, `render_eval_markdown`, and `write_eval_report`.
+  - Computes verifier-vs-evaluator mismatch rate, correct call / false call / over-clarification / false refusal rates, tri-state `group_success_rate`, `distractor_copy_rate`, and paired `counterfactual_flip_rate`.
+- **CLI & Synthetic Demo**:
+  - Added `verirl eval <predictions.jsonl> --tasks <tasks.jsonl> --task tool_use --recipe R0|R1|R2|R3 [--out-report eval.md] [--json eval.json] [--out-rollouts rollouts.jsonl] [--strict-verifier]`.
+  - Added synthetic demo datasets `examples/tool_use_tasks.jsonl` and `examples/tool_use_predictions_demo.jsonl`.
+- **Tests**:
+  - Added `tests/test_verifiers_base.py`, `tests/test_tool_use.py`, end-to-end `verirl eval -> verirl diagnose` test in `tests/test_cli.py`, and regression test for `VeriRLTRLCallback.on_log` sequence counters in `tests/test_adapters.py`.
+
+### Fixed
+- `VeriRLTRLCallback.on_log` in `src/verirl/adapters/trl.py` now reuses instance `_prompt_counter` / `_group_counter` when processing sequence payloads, preventing duplicate auto-generated primary keys across repeated same-step callbacks.
+
 ## [0.1.0] - 2026-12-29
 
 ### Added

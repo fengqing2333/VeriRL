@@ -1,6 +1,6 @@
 # VeriRL
 
-> **Status**: `v0.1.0` — 通用 Rollout 协议、框架无关 RLVR 诊断器与 CLI 已发布可用（详见 [CHANGELOG.md](CHANGELOG.md) 和 [docs/ROADMAP.md](docs/ROADMAP.md)）。
+> **Status**: `v0.2.0` — 通用 Rollout 协议、RLVR 诊断器、可插拔 Verifier/Evaluator 架构与 Tool-Use 三态首发插件已发布可用（详见 [CHANGELOG.md](CHANGELOG.md) 和 [docs/ROADMAP.md](docs/ROADMAP.md)）。
 
 **VeriRL** 是一个面向**可验证奖励强化学习（RLVR）**的双层轻量工具：
 
@@ -15,22 +15,27 @@
    - 纯 PyTorch 实现清晰可验证的 **Masked SFT / Online DPO / GRPO / Dr.GRPO** 以及 **正确性感知分项优势（Correctness-Aware Group Advantage）**；
    - 面向消费级单卡（RTX 4070 12GB）做显存友好设计，支持可插拔的 Training Verifier 与独立 Held-out Evaluator。
 
-## 快速开始（v0.1.0）
+## 快速开始（v0.2.0）
 
-仓库内置了一份明确标注为 **Synthetic Case Study（模拟病例）** 的示例日志 `examples/sample_hacking_rollouts.jsonl`（每条记录均带 `metadata.synthetic = true`，仅用于功能演示，不代表真实 GPU 训练结果）：
+仓库内置了两份明确标注为 **Synthetic Demo（模拟示例）** 的数据集（每条记录均带 `metadata.synthetic = true`，仅用于功能演示，不代表真实 GPU 训练结果）：
 
 ```bash
 # 1. 运行 RLVR 诊断并将 Markdown 报告打印到终端
 uv run verirl diagnose examples/sample_hacking_rollouts.jsonl
 
-# 2. 同时导出 Markdown 与结构化 JSON 体检报告
-uv run verirl diagnose examples/sample_hacking_rollouts.jsonl \
-  --out report.md \
-  --json report.json \
-  --top-k 10 \
-  --task-success-threshold 0.5
+# 2. 对 Tool-Use 三态预测执行 Training Verifier vs Held-out Evaluator 审计，并导出标准 rollouts.jsonl
+uv run verirl eval examples/tool_use_predictions_demo.jsonl \
+  --tasks examples/tool_use_tasks.jsonl \
+  --task tool_use \
+  --recipe R2 \
+  --out-report eval.md \
+  --json eval.json \
+  --out-rollouts rollouts.jsonl
 
-# 3. 将外部 TRL / 自定义 JSONL 日志转换为 VeriRL 标准格式
+# 3. 将导出的 rollouts.jsonl 直接喂给 diagnose 串联闭环
+uv run verirl diagnose rollouts.jsonl --out report.md --json report.json
+
+# 4. 将外部 TRL / 自定义 JSONL 日志转换为 VeriRL 标准格式
 uv run verirl convert trl_raw.jsonl --adapter trl --out rollouts.jsonl
 uv run verirl convert custom.jsonl --adapter generic --mapping mapping.yaml --out rollouts.jsonl
 ```
@@ -43,15 +48,17 @@ VeriRL/
 ├── docs/
 │   └── ROADMAP.md          # v0.1 -> v1.0 分版本规划与验收标准
 ├── examples/
-│   └── sample_hacking_rollouts.jsonl  # Synthetic Case Study（模拟病例）
+│   ├── sample_hacking_rollouts.jsonl      # Synthetic Case Study（诊断示例）
+│   ├── tool_use_tasks.jsonl               # Synthetic Demo（Tool-Use 三态题集）
+│   └── tool_use_predictions_demo.jsonl    # Synthetic Demo（模拟多步预测）
 ├── scripts/                # 复现实验与显存基准脚本
 ├── src/verirl/
 │   ├── adapters/           # 外部框架（TRL / generic）Rollout 日志适配
 │   ├── algorithms/         # 纯 PyTorch 白盒算法核（v0.3–v0.5）
 │   ├── diagnostics/        # Reward Hacking 诊断指标与报告生成
 │   ├── rollout/            # 单卡批量采样与标准日志落盘（v0.3–v0.4）
-│   ├── verifiers/          # Training Verifier 与 Held-out Evaluator（v0.2）
-│   ├── cli.py              # verirl 命令行入口（diagnose / convert / train / compare）
+│   ├── verifiers/          # Training Verifier 与 Held-out Evaluator 插件（v0.2）
+│   ├── cli.py              # verirl 命令行入口（diagnose / convert / eval / train / compare）
 │   └── schema.py           # 标准 Rollout JSONL 数据协议
 └── tests/                  # 单元测试与数学/CLI 集成校验
 ```

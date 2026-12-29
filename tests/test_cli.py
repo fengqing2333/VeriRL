@@ -154,3 +154,50 @@ def test_cli_convert_bad_mapping_returns_nonzero(tmp_path: Path) -> None:
         == 1
     )
 
+
+def test_cli_eval_then_diagnose_end_to_end(tmp_path: Path) -> None:
+    examples_dir = EXAMPLE_PATH.parent
+    tasks_path = examples_dir / "tool_use_tasks.jsonl"
+    preds_path = examples_dir / "tool_use_predictions_demo.jsonl"
+
+    eval_md = tmp_path / "eval.md"
+    eval_json = tmp_path / "eval.json"
+    rollouts_path = tmp_path / "eval_rollouts.jsonl"
+    diag_md = tmp_path / "diag.md"
+
+    rc_eval = main(
+        [
+            "eval",
+            str(preds_path),
+            "--tasks",
+            str(tasks_path),
+            "--task",
+            "tool_use",
+            "--recipe",
+            "R2",
+            "--out-report",
+            str(eval_md),
+            "--json",
+            str(eval_json),
+            "--out-rollouts",
+            str(rollouts_path),
+        ]
+    )
+    assert rc_eval == 0
+    assert eval_md.exists() and eval_json.exists() and rollouts_path.exists()
+
+    summary = json.loads(eval_json.read_text(encoding="utf-8"))
+    assert summary["total_predictions"] == 64
+    assert summary["verifier_eval_mismatch_count"] > 0
+    assert summary["counterfactual_flip_count"] > 0
+    assert summary["distractor_copy_count"] > 0
+
+    rc_diag = main(["diagnose", str(rollouts_path), "--out", str(diag_md)])
+    assert rc_diag == 0
+    diag_text = diag_md.read_text(encoding="utf-8")
+    assert "# VeriRL Diagnostic Report" in diag_text
+    assert "ACTION_DISTRIBUTION_DRIFT" in diag_text
+    assert "LENGTH_DRIFT" in diag_text
+    assert "verifier_eval_mismatch" in diag_text
+
+

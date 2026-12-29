@@ -380,11 +380,13 @@ def convert_trl_records(
     num_generations: int | None = None,
     default_action_type: str = "unknown",
     default_error_tag: str = "none",
+    _prompt_counter: dict[int, int] | None = None,
+    _group_counter: dict[tuple[int, str], int] | None = None,
 ) -> list[RolloutRecord]:
     """Convert an iterable of TRL rollout dicts into validated RolloutRecords."""
     results: list[RolloutRecord] = []
-    prompt_counter: dict[int, int] = {}
-    group_counter: dict[tuple[int, str], int] = {}
+    prompt_counter: dict[int, int] = {} if _prompt_counter is None else _prompt_counter
+    group_counter: dict[tuple[int, str], int] = {} if _group_counter is None else _group_counter
     for line_number, raw in enumerate(raw_records, start=1):
         try:
             results.extend(
@@ -523,5 +525,7 @@ class VeriRLTRLCallback:
                 num_generations=self.num_generations,
                 default_action_type=self.default_action_type,
                 default_error_tag=self.default_error_tag,
+                _prompt_counter=self._prompt_counter,
+                _group_counter=self._group_counter,
             )
             self._append(records)

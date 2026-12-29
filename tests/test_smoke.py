@@ -3,19 +3,21 @@ from verirl.cli import build_parser, main
 
 
 def test_version_string() -> None:
-    assert __version__ == "0.1.0"
+    assert __version__ == "0.2.0"
 
 
 def test_cli_help_path_and_subcommands() -> None:
     parser = build_parser()
     assert parser.prog == "verirl"
     assert main([]) == 0
-    for cmd in ("diagnose", "convert", "train", "compare"):
-        parsed = parser.parse_args(
-            ["train", "--config", "cfg.yaml"]
-            if cmd == "train"
-            else ["convert", "in.jsonl", "--adapter", "trl", "--out", "out.jsonl"]
-            if cmd == "convert"
-            else [cmd, "sample.jsonl"]
-        )
+    for cmd in ("diagnose", "convert", "eval", "train", "compare"):
+        if cmd == "train":
+            args = ["train", "--config", "cfg.yaml"]
+        elif cmd == "convert":
+            args = ["convert", "in.jsonl", "--adapter", "trl", "--out", "out.jsonl"]
+        elif cmd == "eval":
+            args = ["eval", "preds.jsonl", "--tasks", "tasks.jsonl"]
+        else:
+            args = [cmd, "sample.jsonl"]
+        parsed = parser.parse_args(args)
         assert parsed.command == cmd
