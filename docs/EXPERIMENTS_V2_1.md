@@ -198,3 +198,17 @@ uv run python scripts/verify_advantage_gradients.py --mode both
 uv run python scripts/run_v2_1.py --suite causal
 uv run python scripts/audit_v2_independent.py
 ```
+
+---
+
+## 7. V2.1 Errata & Interpretation Clarifications (Added in V3 Pre-Stage)
+
+All V2.1 historical data, runs (`runs/v2_1/`), and metrics above remain completely unchanged. During V3 Pre-Stage re-verification (`runs/v3/prestage/v2_1_baseline_recheck.json`), three wording and attribution precisions were verified and recorded here:
+
+1. **Section 3.4 (`Exp 3a: Order Only`) Measures Joint Schedule Sensitivity, Not Pure Batch Order**:
+   - In `scripts/run_v2_1.py`, `order_seed` shuffled the 24 selected prompts *before* chunking them into 12 two-prompt steps. Re-verifying the raw `sft17 / roll101 / pset42` trajectories across `order_seed ∈ {0, 1, 2}` confirms all three runs share the exact same 24 prompts, yet pairwise overlap of unordered two-prompt batches is only **`2/12` (`0 vs 1`), `0/12` (`0 vs 2`), and `1/12` (`1 vs 2`)**.
+   - Therefore, the `21.7–22.5 pp` OOD Strict Success swing in `Exp 3a` reflects **joint schedule sensitivity** (prompt pairing + slot placement + step presentation order), rather than pure step order with fixed prompt pairs. V3.1 decouples prompt set, pairing, batch order, and slot position into separate seeds.
+2. **Section 4.1 (`0.1×` Aux Weight Scaling) — Distinguishing `E` Self-Scaling vs. `D/E` Contrast**:
+   - Under `0.1×` auxiliary weight scaling (`aux = [0.2, 0, 0.2, 0.2] -> [0.02, 0, 0.02, 0.02]`), Standard GRPO (`D`) policy gradient norm is invariant (`1.1172 -> 1.1169`), while Decoupled `E` scales linearly `10.0×` against itself (`0.09724 -> 0.00969`, ratio `10.03×`). The `11.5×` factor quoted in Executive Summary item 3 (`1.178 -> 0.102`, ratio `11.55×`, and `1.117 -> 0.097`, ratio `11.49×`) is the **`D` vs. `E` contrast at `1.0×` aux weight** caused by removing `std(R)` division (`sqrt(3)/0.15 ≈ 11.55×`), not the `0.1×` weight sweep.
+3. **Section 2.1 Determinism Root-Cause Attribution Boundary**:
+   - `v2.1.1` verified that enabling the **combined Deterministic Research Mode bundle** (`CUBLAS_WORKSPACE_CONFIG=:4096:8` prior to CUDA init + `torch.use_deterministic_algorithms(True, warn_only=False)` + `math` SDPA + `allow_tf32=False` + `cudnn.deterministic=True`) yields `4/4` bit-exact repeats (`392/392` tensors, `L2=0.0`) on this RTX 4070 / `torch 2.14.1+cu126` stack. Because individual kernels were not ablated one-by-one, the non-determinism is attributed to the default CUDA execution bundle rather than proven to originate from a single isolated kernel.
