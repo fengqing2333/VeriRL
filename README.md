@@ -1,5 +1,7 @@
 # VeriRL
 
+[Proposed v3 study (中文)](docs/ROADMAP_V3.md) · Can a model switch from calling a tool to asking for clarification when one required argument disappears?
+
 **Current release** `v2.1.0` · [v2.1 Rigor & Causal Report](docs/EXPERIMENTS_V2_1.md) · [v2.1 Roadmap (中文)](docs/ROADMAP_V2_1.md) · [v2.0 Historical Report](docs/EXPERIMENTS_V2.md) · [v1.0 Historical Report](docs/EXPERIMENTS.md)
 
 **Framework-agnostic RLVR Reward Hacking Diagnostics, Pluggable Verifier/Evaluator Auditing, and Transparent Single-GPU PyTorch Post-Training.**
