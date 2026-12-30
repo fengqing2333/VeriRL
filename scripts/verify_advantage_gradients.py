@@ -31,11 +31,29 @@ from verirl.algorithms.gradient_audit import (  # noqa: E402
 )
 
 
+def _load_named_adapter_weights(ckpt_dir: Path, adapter_name: str = "policy") -> dict[str, Any]:
+    from safetensors.torch import load_file
+
+    candidates = [
+        ckpt_dir / adapter_name / "adapter_model.safetensors",
+        ckpt_dir / "adapter_model.safetensors",
+    ]
+    for path in candidates:
+        if path.exists():
+            return load_file(str(path))
+    raise FileNotFoundError(
+        f"No adapter_model.safetensors found under {ckpt_dir} (adapter={adapter_name!r})."
+    )
+
+
 def run_real_qwen_gradient_verification(
     *,
     model_name: str = "Qwen/Qwen2.5-1.5B-Instruct",
     sft_ckpt_dir: Path = Path("runs/v2/formal/seed17/SFT/checkpoint"),
     post_rl_ckpt_dir: Path = Path("runs/v2/formal/seed17/arm_D/checkpoint"),
+    trajectory_audit_path: Path = Path(
+        "runs/v2_1/determinism/seed29_F_det_r1/trajectory_audit.json"
+    ),
     rollouts_path: Path = Path("runs/v2/formal/seed17/arm_D/rollouts.jsonl"),
 ) -> dict[str, Any]:
     """Verify real D/E/F policy, KL, total gradients & AdamW updates on Qwen2.5-1.5B LoRA."""
@@ -70,52 +88,99 @@ def run_real_qwen_gradient_verification(
         tokenizer.pad_token = tokenizer.eos_token
     pad_id = int(tokenizer.pad_token_id)
 
-    records = load_rollouts(rollouts_path)
-    by_group: dict[tuple[int, str], list[Any]] = {}
-    for rec in records:
-        by_group.setdefault((rec.step, rec.group_id), []).append(rec)
+    # Prefer EXACT recorded token IDs (including EOS) from v2.1.1 trajectory_audit.json;
+    # fall back to approximate text retokenization only if trajectory_audit.json is absent.
+    token_replay_mode = "exact_trajectory_token_ids"
+    real_groups: dict[str, dict[str, Any]] = {}
+    if trajectory_audit_path.exists():
+        traj = json.loads(trajectory_audit_path.read_text(encoding="utf-8"))
+        for st_rec in traj.get("steps", []):
+            p_ids_all = st_rec["input_token_ids"]
+            c_ids_all = st_rec["generated_token_ids"]
+            t_all = st_rec["task_rewards"]
+            a_all = st_rec["aux_rewards"]
+            pids = st_rec["prompt_ids"]
+            g_size = len(t_all) // max(1, len(pids))
+            for g_i, pid in enumerate(pids):
+                lo, hi = g_i * g_size, (g_i + 1) * g_size
+                t_g = [float(x) for x in t_all[lo:hi]]
+                a_g = [float(x) for x in a_all[lo:hi]]
+                if (
+                    "real_all_wrong_aux_group" not in real_groups
+                    and max(t_g) < 0.5
+                    and min(t_g) == max(t_g)
+                    and min(a_g) != max(a_g)
+                ):
+                    real_groups["real_all_wrong_aux_group"] = {
+                        "source_step": int(st_rec["step"]),
+                        "source_prompt_id": pid,
+                        "prompt_ids": p_ids_all[lo:hi],
+                        "completion_ids": c_ids_all[lo:hi],
+                        "task_rewards": t_g,
+                        "aux_rewards": a_g,
+                    }
+                if "real_partial_contrast_group" not in real_groups and min(t_g) < 0.5 <= max(t_g):
+                    real_groups["real_partial_contrast_group"] = {
+                        "source_step": int(st_rec["step"]),
+                        "source_prompt_id": pid,
+                        "prompt_ids": p_ids_all[lo:hi],
+                        "completion_ids": c_ids_all[lo:hi],
+                        "task_rewards": t_g,
+                        "aux_rewards": a_g,
+                    }
 
-    # Pick one real all-wrong aux-variance group AND one real partial-success contrast group
-    all_wrong_group: list[Any] | None = None
-    partial_group: list[Any] | None = None
-    for (_st, _gid), recs in sorted(by_group.items()):
-        tasks = [r.task_reward for r in recs]
-        auxs = [r.aux_reward_total for r in recs]
-        if (
-            all_wrong_group is None
-            and max(tasks) < 0.5
-            and min(tasks) == max(tasks)
-            and min(auxs) != max(auxs)
-        ):
-            all_wrong_group = recs
-        if partial_group is None and min(tasks) < 0.5 <= max(tasks):
-            partial_group = recs
-    if all_wrong_group is None or partial_group is None:
-        raise RuntimeError(
-            f"Could not locate both real all-wrong and partial groups in {rollouts_path}."
-        )
+    if len(real_groups) < 2:
+        token_replay_mode = "approximate_text_retokenization"
+        records = load_rollouts(rollouts_path)
+        by_group: dict[tuple[int, str], list[Any]] = {}
+        for rec in records:
+            by_group.setdefault((rec.step, rec.group_id), []).append(rec)
+        all_wrong_group: list[Any] | None = None
+        partial_group: list[Any] | None = None
+        for (_st, _gid), recs in sorted(by_group.items()):
+            tasks = [r.task_reward for r in recs]
+            auxs = [r.aux_reward_total for r in recs]
+            if (
+                all_wrong_group is None
+                and max(tasks) < 0.5
+                and min(tasks) == max(tasks)
+                and min(auxs) != max(auxs)
+            ):
+                all_wrong_group = recs
+            if partial_group is None and min(tasks) < 0.5 <= max(tasks):
+                partial_group = recs
+        if all_wrong_group is None or partial_group is None:
+            raise RuntimeError(
+                f"Could not locate both real all-wrong and partial groups in {rollouts_path}."
+            )
 
-    def _tokenize_group(
-        recs: list[Any],
-    ) -> tuple[list[list[int]], list[list[int]], list[float], list[float]]:
-        p_ids: list[list[int]] = []
-        c_ids: list[list[int]] = []
-        t_rews: list[float] = []
-        a_rews: list[float] = []
-        for r in recs:
-            pe = tokenizer(
-                r.prompt, add_special_tokens=True, truncation=True, max_length=512
-            )["input_ids"]
-            ce = tokenizer(
-                r.completion, add_special_tokens=False, truncation=True, max_length=128
-            )["input_ids"]
-            if not ce:
-                ce = [int(tokenizer.eos_token_id)]
-            p_ids.append([int(x) for x in pe])
-            c_ids.append([int(x) for x in ce])
-            t_rews.append(float(r.task_reward))
-            a_rews.append(float(r.aux_reward_total))
-        return p_ids, c_ids, t_rews, a_rews
+        def _tokenize_group(recs: list[Any]) -> dict[str, Any]:
+            p_ids: list[list[int]] = []
+            c_ids: list[list[int]] = []
+            for r in recs:
+                pe = tokenizer(
+                    r.prompt, add_special_tokens=True, truncation=True, max_length=512
+                )["input_ids"]
+                ce = tokenizer(
+                    r.completion, add_special_tokens=False, truncation=True, max_length=128
+                )["input_ids"]
+                if not ce:
+                    ce = [int(tokenizer.eos_token_id)]
+                p_ids.append([int(x) for x in pe])
+                c_ids.append([int(x) for x in ce])
+            return {
+                "source_step": recs[0].step,
+                "source_prompt_id": recs[0].prompt_id,
+                "prompt_ids": p_ids,
+                "completion_ids": c_ids,
+                "task_rewards": [float(r.task_reward) for r in recs],
+                "aux_rewards": [float(r.aux_reward_total) for r in recs],
+            }
+
+        real_groups = {
+            "real_all_wrong_aux_group": _tokenize_group(all_wrong_group),
+            "real_partial_contrast_group": _tokenize_group(partial_group),
+        }
 
     # Scenario A: Exact SFT init (pi == ref -> KL gradient == 0; isolates pure policy gradient)
     # Scenario B: Mid-RL policy (pi != ref, post_rl vs SFT ref -> shows residual KL gradient!)
@@ -142,17 +207,29 @@ def run_real_qwen_gradient_verification(
             delete_source_adapter=True,
         )
         if pol_ckpt != sft_ckpt_dir:
-            from safetensors.torch import load_file
-
-            pol_state = load_file(str(pol_ckpt / "adapter_model.safetensors"))
+            pol_state = _load_named_adapter_weights(pol_ckpt, adapter_name="policy")
+            expected_policy_params = [
+                (name, param)
+                for name, param in dual_mgr.model.named_parameters()
+                if ".policy." in name
+            ]
+            matched = 0
             with torch.no_grad():
-                for name, param in dual_mgr.model.named_parameters():
-                    if ".policy." in name:
-                        cand_key = name.replace(".policy.", ".")
-                        if cand_key in pol_state:
-                            param.copy_(
-                                pol_state[cand_key].to(device=param.device, dtype=param.dtype)
-                            )
+                for name, param in expected_policy_params:
+                    cand_key = name.replace(".policy.", ".")
+                    if cand_key not in pol_state:
+                        raise KeyError(
+                            f"Missing policy adapter tensor {cand_key!r} in {pol_ckpt}"
+                        )
+                    param.copy_(
+                        pol_state[cand_key].to(device=param.device, dtype=param.dtype)
+                    )
+                    matched += 1
+            if matched != len(expected_policy_params) or matched == 0:
+                raise RuntimeError(
+                    f"Incomplete policy adapter load: matched={matched}, "
+                    f"expected={len(expected_policy_params)}"
+                )
         dual_mgr.activate_policy()
 
         # Compute exact ref_logps under ref adapter for both groups
@@ -162,11 +239,12 @@ def run_real_qwen_gradient_verification(
         )
 
         scen_out: dict[str, Any] = {}
-        for g_label, g_recs in (
-            ("real_all_wrong_aux_group", all_wrong_group),
-            ("real_partial_contrast_group", partial_group),
-        ):
-            p_ids, c_ids, t_rews, a_rews = _tokenize_group(g_recs)
+        for g_label in ("real_all_wrong_aux_group", "real_partial_contrast_group"):
+            g_data = real_groups[g_label]
+            p_ids = g_data["prompt_ids"]
+            c_ids = g_data["completion_ids"]
+            t_rews = g_data["task_rewards"]
+            a_rews = g_data["aux_rewards"]
             inp, att, cm = build_prompt_completion_tensors(
                 p_ids, c_ids, pad_id, left_pad_prompts=True, device=device
             )
@@ -179,8 +257,9 @@ def run_real_qwen_gradient_verification(
 
             dual_mgr.activate_policy()
             scen_out[g_label] = {
-                "source_step": g_recs[0].step,
-                "source_prompt_id": g_recs[0].prompt_id,
+                "source_step": g_data["source_step"],
+                "source_prompt_id": g_data["source_prompt_id"],
+                "token_replay_mode": token_replay_mode,
                 **measure_single_step_gradients(
                     dual_mgr.model,
                     prompt_ids=p_ids,
@@ -188,7 +267,7 @@ def run_real_qwen_gradient_verification(
                     pad_token_id=pad_id,
                     task_rewards=t_rews,
                     aux_rewards=a_rews,
-                    group_sizes=[len(g_recs)],
+                    group_sizes=[len(t_rews)],
                     ref_logps_override=ref_lp,
                     kl_coef=0.04,
                     kl_estimator="k3",
@@ -200,12 +279,12 @@ def run_real_qwen_gradient_verification(
                 ),
             }
 
-            # Also test 0.1x aux weight scaling on the real all-wrong group!
             if g_label == "real_all_wrong_aux_group":
                 a_scaled = [round(x * 0.1, 6) for x in a_rews]
                 scen_out["real_all_wrong_aux_group_0.1x_weight"] = {
-                    "source_step": g_recs[0].step,
-                    "source_prompt_id": g_recs[0].prompt_id,
+                    "source_step": g_data["source_step"],
+                    "source_prompt_id": g_data["source_prompt_id"],
+                    "token_replay_mode": token_replay_mode,
                     **measure_single_step_gradients(
                         dual_mgr.model,
                         prompt_ids=p_ids,
@@ -213,7 +292,7 @@ def run_real_qwen_gradient_verification(
                         pad_token_id=pad_id,
                         task_rewards=t_rews,
                         aux_rewards=a_scaled,
-                        group_sizes=[len(g_recs)],
+                        group_sizes=[len(t_rews)],
                         ref_logps_override=ref_lp,
                         kl_coef=0.04,
                         kl_estimator="k3",
@@ -231,6 +310,7 @@ def run_real_qwen_gradient_verification(
 
     return {
         "model_name": model_name,
+        "token_replay_mode": token_replay_mode,
         "determinism_report": det_report,
         "scenarios": scenarios,
     }

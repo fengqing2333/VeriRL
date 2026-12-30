@@ -128,12 +128,22 @@ def apply_determinism_mode(cfg: DeterminismConfig) -> dict[str, Any]:
             torch.use_deterministic_algorithms(False)
     else:
         cublas_set_before_cuda = existing_cublas is not None
+        if existing_cublas:
+            warnings_list.append(
+                f"CUBLAS_WORKSPACE_CONFIG={existing_cublas!r} is set in the environment while "
+                "Deterministic Research Mode is disabled; run default mode in a fresh process "
+                "without CUBLAS_WORKSPACE_CONFIG for an unperturbed default baseline."
+            )
         torch.use_deterministic_algorithms(False)
         if cuda_available:
+            # Restore PyTorch CUDA defaults cleanly (prevent leakage from earlier det runs)
+            torch.backends.cuda.matmul.allow_tf32 = False
+            torch.backends.cudnn.allow_tf32 = True
             torch.backends.cuda.enable_flash_sdp(True)
             torch.backends.cuda.enable_mem_efficient_sdp(True)
             torch.backends.cuda.enable_math_sdp(True)
             torch.backends.cudnn.deterministic = False
+            torch.backends.cudnn.benchmark = False
 
     report: dict[str, Any] = {
         "config": cfg.to_dict(),
@@ -537,7 +547,10 @@ def _float_list_close(a: Sequence[float], b: Sequence[float], tol: float) -> tup
         return False, float("inf")
     max_diff = 0.0
     for xa, xb in zip(a, b, strict=True):
-        d = abs(float(xa) - float(xb))
+        fa, fb = float(xa), float(xb)
+        if not (math.isfinite(fa) and math.isfinite(fb)):
+            return False, float("inf")
+        d = abs(fa - fb)
         if d > max_diff:
             max_diff = d
     return (max_diff <= tol), max_diff
@@ -769,15 +782,20 @@ def compare_trajectories(
 
     final_param_match = False
     if n_steps > 0:
-        last_a = steps_a[n_steps - 1].get("inner_updates", [])
-        last_b = steps_b[n_steps - 1].get("inner_updates", [])
-        if last_a and last_b:
-            final_param_match = (
-                last_a[-1].get("params_after_step_digest", {}).get("sha256")
-                == last_b[-1].get("params_after_step_digest", {}).get("sha256")
-            )
-        elif not last_a and not last_b:
-            final_param_match = init_a.get("sha256") == init_b.get("sha256")
+        # Walk backwards to find the last step that actually executed an inner update
+        last_hash_a: str | None = init_a.get("sha256")
+        last_hash_b: str | None = init_b.get("sha256")
+        for idx in range(n_steps - 1, -1, -1):
+            iu = steps_a[idx].get("inner_updates", [])
+            if iu:
+                last_hash_a = iu[-1].get("params_after_step_digest", {}).get("sha256")
+                break
+        for idx in range(n_steps - 1, -1, -1):
+            iu = steps_b[idx].get("inner_updates", [])
+            if iu:
+                last_hash_b = iu[-1].get("params_after_step_digest", {}).get("sha256")
+                break
+        final_param_match = (last_hash_a is not None) and (last_hash_a == last_hash_b)
 
     return {
         "exact_trajectory_match": first_div is None and len(steps_a) == len(steps_b),

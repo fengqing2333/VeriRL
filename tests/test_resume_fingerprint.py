@@ -146,12 +146,12 @@ def test_resume_artifact_integrity_rejects_missing_or_tampered_files(tmp_path: P
 
     (run_dir / "rollouts.jsonl").write_text("{}\n", encoding="utf-8")
     (run_dir / "metrics.jsonl").write_text("{}\n", encoding="utf-8")
-    (run_dir / "trajectory_audit.json").write_text("{}\n", encoding="utf-8")
+    (run_dir / "trajectory_audit.json").write_text('{"steps": [{"step": 0}]}\n', encoding="utf-8")
     for sn in ("id_test", "ood_test"):
         (run_dir / f"predictions_{sn}.jsonl").write_text("{}\n", encoding="utf-8")
-        (run_dir / f"eval_{sn}.json").write_text("{}\n", encoding="utf-8")
+        (run_dir / f"eval_{sn}.json").write_text('{"ok": true}\n', encoding="utf-8")
         (run_dir / f"predictions_{sn}_pos_swap.jsonl").write_text("{}\n", encoding="utf-8")
-        (run_dir / f"eval_{sn}_pos_swap.json").write_text("{}\n", encoding="utf-8")
+        (run_dir / f"eval_{sn}_pos_swap.json").write_text('{"ok": true}\n', encoding="utf-8")
 
     fp = compute_full_config_fingerprint(_base_payload())
     manifest = {
@@ -169,11 +169,48 @@ def test_resume_artifact_integrity_rejects_missing_or_tampered_files(tmp_path: P
         expected_config_fp=fp,
         expected_eval_splits=["id_test", "ood_test"],
         expected_sft_ckpt_digest="sft_sha_1",
+        expected_split_counts={"id_test": 1, "ood_test": 1},
+        expected_rollout_count=1,
+        expected_step_count=1,
         require_pos_swap=True,
         require_rollouts=True,
         require_trajectory=True,
         require_checkpoint=True,
     )
+
+    # Wrong expected prediction row count -> MUST NOT reuse!
+    assert not verify_completed_run_artifacts(
+        run_dir,
+        expected_dataset_digest="data_sha_1",
+        expected_config_fp=fp,
+        expected_eval_splits=["id_test", "ood_test"],
+        expected_sft_ckpt_digest="sft_sha_1",
+        expected_split_counts={"id_test": 120, "ood_test": 120},
+    )
+
+    # Empty rollouts.jsonl -> MUST NOT reuse!
+    (run_dir / "rollouts.jsonl").write_text("", encoding="utf-8")
+    assert not verify_completed_run_artifacts(
+        run_dir,
+        expected_dataset_digest="data_sha_1",
+        expected_config_fp=fp,
+        expected_eval_splits=["id_test", "ood_test"],
+        expected_sft_ckpt_digest="sft_sha_1",
+    )
+    (run_dir / "rollouts.jsonl").write_text("{}\n", encoding="utf-8")
+
+    # Missing checkpoint_digest in manifest -> MUST NOT reuse!
+    manifest_no_ckpt = dict(manifest)
+    manifest_no_ckpt.pop("checkpoint_digest")
+    (run_dir / "run_manifest.json").write_text(json.dumps(manifest_no_ckpt), encoding="utf-8")
+    assert not verify_completed_run_artifacts(
+        run_dir,
+        expected_dataset_digest="data_sha_1",
+        expected_config_fp=fp,
+        expected_eval_splits=["id_test", "ood_test"],
+        expected_sft_ckpt_digest="sft_sha_1",
+    )
+    (run_dir / "run_manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
 
     # Mutated hyperparameter fingerprint -> MUST NOT reuse!
     mut_fp = compute_full_config_fingerprint(_base_payload(train_overrides={"kl_coef": 0.08}))

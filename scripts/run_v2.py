@@ -1397,6 +1397,7 @@ def _run_grpo_arm_for_seed(
             "dataset_digest": data_digest,
             "config_fingerprint": arm_cfg_fp,
             "sft_checkpoint_digest": sft_ckpt_digest,
+            "checkpoint_digest": compute_checkpoint_digest(run_dir / "checkpoint"),
             "env": env_info,
             "prompt_schedule": schedule_meta,
             "train_metrics": {

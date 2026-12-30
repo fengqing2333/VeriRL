@@ -323,6 +323,11 @@ def measure_single_step_gradients(
 
     try:
         for arm_name, adv_cfg in configs.items():
+            if adv_cfg.advantage_clip is not None and not adv_cfg.correctness_aware:
+                raise ValueError(
+                    "Linear task/aux decomposition for standard GRPO does not support "
+                    "advantage_clip; set advantage_clip=None or correctness_aware=True."
+                )
             adv_out = compute_group_advantages(
                 total_rewards,
                 adv_cfg,
@@ -375,102 +380,126 @@ def measure_single_step_gradients(
                 t_adv_vec = torch.tensor(t_adv_list, dtype=torch.float32)
                 a_adv_vec = torch.tensor(a_adv_list, dtype=torch.float32)
             adv_tensor = adv_out.advantages.to(target_device)
+            active_idx = [i for i, a in enumerate(adv_out.active_mask.tolist()) if a]
+            if active_idx:
+                act_t = torch.tensor(active_idx, dtype=torch.long, device=target_device)
+                a_ids = input_ids.index_select(0, act_t)
+                a_attn = attn_mask.index_select(0, act_t)
+                a_cm = comp_mask.index_select(0, act_t)
+                a_old = old_logps.index_select(0, act_t)
+                a_ref = ref_logps.index_select(0, act_t)
+                a_adv = adv_tensor.index_select(0, act_t)
+            else:
+                a_ids = a_attn = a_cm = a_old = a_ref = a_adv = None
 
             # Pass 1: Policy gradient ONLY (kl_coef = 0.0)
             params = _restore_init()
             base_model.train()
-            with autocast_ctx:
-                pi_pol = compute_completion_logprobs(
-                    base_model,
-                    input_ids,
-                    attn_mask,
-                    comp_mask,
-                    chunk_size=chunk_size,
-                    use_cache=False,
-                )
-                loss_pol = compute_grpo_loss(
-                    pi_pol.token_logprobs,
-                    old_logps,
-                    adv_tensor,
-                    pi_pol.completion_mask,
-                    ref_logps=ref_logps,
-                    token_entropy=pi_pol.token_entropy,
-                    clip_eps=clip_eps,
-                    kl_coef=0.0,
-                    kl_estimator=kl_estimator,
-                    length_norm=length_norm,
-                    max_completion_length=max_completion_length,
-                )
-            loss_pol.policy_loss.backward()
+            if a_ids is not None:
+                with autocast_ctx:
+                    pi_pol = compute_completion_logprobs(
+                        base_model,
+                        a_ids,
+                        a_attn,
+                        a_cm,
+                        chunk_size=chunk_size,
+                        use_cache=False,
+                    )
+                    loss_pol = compute_grpo_loss(
+                        pi_pol.token_logprobs,
+                        a_old,
+                        a_adv,
+                        pi_pol.completion_mask,
+                        ref_logps=a_ref,
+                        token_entropy=pi_pol.token_entropy,
+                        clip_eps=clip_eps,
+                        kl_coef=0.0,
+                        kl_estimator=kl_estimator,
+                        length_norm=length_norm,
+                        max_completion_length=max_completion_length,
+                    )
+                loss_pol.policy_loss.backward()
+                pol_loss_val = float(loss_pol.policy_loss.detach().item())
+            else:
+                pol_loss_val = 0.0
             g_pol = _flatten_grads(params)
             pol_grad_norm = float(torch.linalg.vector_norm(g_pol).item())
-            pol_loss_val = float(loss_pol.policy_loss.detach().item())
 
             # Pass 2: KL gradient ONLY
             params = _restore_init()
             base_model.train()
-            with autocast_ctx:
-                pi_kl = compute_completion_logprobs(
-                    base_model,
-                    input_ids,
-                    attn_mask,
-                    comp_mask,
-                    chunk_size=chunk_size,
-                    use_cache=False,
-                )
-                loss_kl = compute_grpo_loss(
-                    pi_kl.token_logprobs,
-                    old_logps,
-                    torch.zeros_like(adv_tensor),
-                    pi_kl.completion_mask,
-                    ref_logps=ref_logps,
-                    token_entropy=pi_kl.token_entropy,
-                    clip_eps=clip_eps,
-                    kl_coef=kl_coef,
-                    kl_estimator=kl_estimator,
-                    length_norm=length_norm,
-                    max_completion_length=max_completion_length,
-                )
-            weighted_kl = kl_coef * loss_kl.kl_loss
-            weighted_kl.backward()
+            if a_ids is not None:
+                with autocast_ctx:
+                    pi_kl = compute_completion_logprobs(
+                        base_model,
+                        a_ids,
+                        a_attn,
+                        a_cm,
+                        chunk_size=chunk_size,
+                        use_cache=False,
+                    )
+                    loss_kl = compute_grpo_loss(
+                        pi_kl.token_logprobs,
+                        a_old,
+                        torch.zeros_like(a_adv),
+                        pi_kl.completion_mask,
+                        ref_logps=a_ref,
+                        token_entropy=pi_kl.token_entropy,
+                        clip_eps=clip_eps,
+                        kl_coef=kl_coef,
+                        kl_estimator=kl_estimator,
+                        length_norm=length_norm,
+                        max_completion_length=max_completion_length,
+                    )
+                weighted_kl = kl_coef * loss_kl.kl_loss
+                weighted_kl.backward()
+                kl_loss_val = float(weighted_kl.detach().item())
+            else:
+                kl_loss_val = 0.0
             g_kl = _flatten_grads(params)
             kl_grad_norm = float(torch.linalg.vector_norm(g_kl).item())
-            kl_loss_val = float(weighted_kl.detach().item())
 
             # Pass 3: Combined total loss -> clip -> actual AdamW step
             params = _restore_init()
             w_before = _flatten_params(params)
             opt = torch.optim.AdamW(params, lr=learning_rate, weight_decay=0.0)
             base_model.train()
-            with autocast_ctx:
-                pi_tot = compute_completion_logprobs(
-                    base_model,
-                    input_ids,
-                    attn_mask,
-                    comp_mask,
-                    chunk_size=chunk_size,
-                    use_cache=False,
-                )
-                loss_tot = compute_grpo_loss(
-                    pi_tot.token_logprobs,
-                    old_logps,
-                    adv_tensor,
-                    pi_tot.completion_mask,
-                    ref_logps=ref_logps,
-                    token_entropy=pi_tot.token_entropy,
-                    clip_eps=clip_eps,
-                    kl_coef=kl_coef,
-                    kl_estimator=kl_estimator,
-                    length_norm=length_norm,
-                    max_completion_length=max_completion_length,
-                )
-            loss_tot.loss.backward()
-            g_tot_pre = _flatten_grads(params)
-            tot_grad_norm_pre = float(torch.linalg.vector_norm(g_tot_pre).item())
-            torch.nn.utils.clip_grad_norm_(params, max_grad_norm)
-            g_tot_post = _flatten_grads(params)
-            tot_grad_norm_post = float(torch.linalg.vector_norm(g_tot_post).item())
-            opt.step()
+            if a_ids is not None:
+                with autocast_ctx:
+                    pi_tot = compute_completion_logprobs(
+                        base_model,
+                        a_ids,
+                        a_attn,
+                        a_cm,
+                        chunk_size=chunk_size,
+                        use_cache=False,
+                    )
+                    loss_tot = compute_grpo_loss(
+                        pi_tot.token_logprobs,
+                        a_old,
+                        a_adv,
+                        pi_tot.completion_mask,
+                        ref_logps=a_ref,
+                        token_entropy=pi_tot.token_entropy,
+                        clip_eps=clip_eps,
+                        kl_coef=kl_coef,
+                        kl_estimator=kl_estimator,
+                        length_norm=length_norm,
+                        max_completion_length=max_completion_length,
+                    )
+                loss_tot.loss.backward()
+                tot_loss_val = float(loss_tot.loss.detach().item())
+                g_tot_pre = _flatten_grads(params)
+                tot_grad_norm_pre = float(torch.linalg.vector_norm(g_tot_pre).item())
+                torch.nn.utils.clip_grad_norm_(params, max_grad_norm)
+                g_tot_post = _flatten_grads(params)
+                tot_grad_norm_post = float(torch.linalg.vector_norm(g_tot_post).item())
+                opt.step()
+            else:
+                tot_loss_val = 0.0
+                g_tot_pre = _flatten_grads(params)
+                tot_grad_norm_pre = 0.0
+                tot_grad_norm_post = 0.0
             w_after = _flatten_params(params)
             delta_w = w_after - w_before
             upd_l2 = float(torch.linalg.vector_norm(delta_w).item())
@@ -489,7 +518,7 @@ def measure_single_step_gradients(
                 all_wrong_aux_var_groups=int(adv_out.all_wrong_aux_var_groups),
                 policy_loss=round(pol_loss_val, 8),
                 kl_loss=round(kl_loss_val, 8),
-                total_loss=round(float(loss_tot.loss.detach().item()), 8),
+                total_loss=round(tot_loss_val, 8),
                 policy_grad_norm=round(pol_grad_norm, 8),
                 kl_grad_norm=round(kl_grad_norm, 8),
                 total_grad_norm_pre_clip=round(tot_grad_norm_pre, 8),

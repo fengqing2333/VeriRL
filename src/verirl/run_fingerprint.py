@@ -50,6 +50,8 @@ def build_complete_grpo_fingerprint_payload(
     seeds: Mapping[str, Any],
     prompt_ids: Sequence[str],
     determinism_config: Mapping[str, Any],
+    stress_digests: Mapping[str, str] | None = None,
+    tokenizer_revision: str | None = None,
     algorithm_impl_version: str = "verirl_grpo_v2.1.0",
     repeat_idx: int = 0,
 ) -> dict[str, Any]:
@@ -61,7 +63,9 @@ def build_complete_grpo_fingerprint_payload(
         "repeat_idx": int(repeat_idx),
         "model_name": model_name,
         "model_revision": model_revision,
+        "tokenizer_revision": tokenizer_revision or model_revision,
         "dataset_digest": dataset_digest,
+        "stress_digests": dict(sorted(stress_digests.items())) if stress_digests else {},
         "sft_checkpoint_digest": sft_checkpoint_digest,
         "lora": dict(lora_config),
         "seeds": dict(seeds),
@@ -121,6 +125,15 @@ def build_complete_grpo_fingerprint_payload(
     }
 
 
+def _count_nonempty_jsonl_lines(path: Path) -> int:
+    if not path.exists():
+        return -1
+    try:
+        return sum(1 for line in path.read_text(encoding="utf-8").splitlines() if line.strip())
+    except Exception:
+        return -1
+
+
 def verify_completed_run_artifacts(
     run_dir: Path,
     *,
@@ -128,6 +141,9 @@ def verify_completed_run_artifacts(
     expected_config_fp: str,
     expected_eval_splits: Sequence[str],
     expected_sft_ckpt_digest: str | None = None,
+    expected_split_counts: Mapping[str, int] | None = None,
+    expected_rollout_count: int | None = None,
+    expected_step_count: int | None = None,
     require_pos_swap: bool = True,
     require_rollouts: bool = True,
     require_trajectory: bool = False,
@@ -155,25 +171,49 @@ def verify_completed_run_artifacts(
         if not ckpt_dir.exists():
             return False
         actual_ckpt_dig = compute_checkpoint_digest(ckpt_dir)
-        if not actual_ckpt_dig:
-            return False
         recorded_ckpt_dig = data.get("checkpoint_digest")
-        if recorded_ckpt_dig and recorded_ckpt_dig != actual_ckpt_dig:
+        if not actual_ckpt_dig or not recorded_ckpt_dig or recorded_ckpt_dig != actual_ckpt_dig:
             return False
     if require_rollouts:
-        if not (run_dir / "rollouts.jsonl").exists() or not (run_dir / "metrics.jsonl").exists():
+        roll_n = _count_nonempty_jsonl_lines(run_dir / "rollouts.jsonl")
+        met_n = _count_nonempty_jsonl_lines(run_dir / "metrics.jsonl")
+        if roll_n <= 0 or met_n <= 0:
+            return False
+        if expected_rollout_count is not None and roll_n != expected_rollout_count:
+            return False
+        if expected_step_count is not None and met_n != expected_step_count:
             return False
     if require_trajectory:
-        if not (run_dir / "trajectory_audit.json").exists():
+        traj_p = run_dir / "trajectory_audit.json"
+        if not traj_p.exists():
+            return False
+        try:
+            traj = json.loads(traj_p.read_text(encoding="utf-8"))
+            n_traj_steps = len(traj.get("steps", []))
+            if expected_step_count is not None and n_traj_steps != expected_step_count:
+                return False
+            if n_traj_steps <= 0:
+                return False
+        except Exception:
             return False
     for sn in expected_eval_splits:
-        if not (run_dir / f"predictions_{sn}.jsonl").exists():
+        pred_n = _count_nonempty_jsonl_lines(run_dir / f"predictions_{sn}.jsonl")
+        if pred_n <= 0:
             return False
-        if not (run_dir / f"eval_{sn}.json").exists():
+        if expected_split_counts is not None and sn in expected_split_counts:
+            if pred_n != expected_split_counts[sn]:
+                return False
+        eval_p = run_dir / f"eval_{sn}.json"
+        if not eval_p.exists() or eval_p.stat().st_size <= 2:
             return False
         if require_pos_swap:
-            if not (run_dir / f"predictions_{sn}_pos_swap.jsonl").exists():
+            swap_n = _count_nonempty_jsonl_lines(run_dir / f"predictions_{sn}_pos_swap.jsonl")
+            if swap_n <= 0:
                 return False
-            if not (run_dir / f"eval_{sn}_pos_swap.json").exists():
+            if expected_split_counts is not None and sn in expected_split_counts:
+                if swap_n != expected_split_counts[sn]:
+                    return False
+            swap_eval_p = run_dir / f"eval_{sn}_pos_swap.json"
+            if not swap_eval_p.exists() or swap_eval_p.stat().st_size <= 2:
                 return False
     return True

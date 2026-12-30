@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
@@ -1493,8 +1494,10 @@ def compute_v2_1_extended_multiseed_stats(
             ),
             "small_k_hierarchical_caveat": (
                 f"With K={k_seeds} training seeds, hierarchical seed resampling draws from "
-                f"{k_seeds ** k_seeds} ordered seed tuples; interpret hierarchical CIs alongside "
-                "raw per-seed outcomes and between-seed spread."
+                f"{k_seeds ** k_seeds} ordered seed tuples "
+                f"({math.comb(2 * k_seeds - 1, k_seeds)} unique unordered multisets); "
+                "interpret hierarchical CIs alongside raw per-seed outcomes and "
+                "between-seed spread."
             ),
         },
     }

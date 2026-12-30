@@ -23,9 +23,20 @@ Suites:
 from __future__ import annotations
 
 import os
+import sys
 
-# CRITICAL: Must be set BEFORE torch / CUDA / cuBLAS initialization!
-os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
+# CRITICAL: Configure CUBLAS_WORKSPACE_CONFIG BEFORE importing torch / CUDA!
+# When running ``--mode-filter default``, keep the default CUDA environment unperturbed;
+# for deterministic / causal modes, set CUBLAS_WORKSPACE_CONFIG=:4096:8 before torch import.
+_IS_DEFAULT_MODE_ONLY = (
+    "--mode-filter" in sys.argv
+    and (sys.argv.index("--mode-filter") + 1 < len(sys.argv))
+    and sys.argv[sys.argv.index("--mode-filter") + 1] == "default"
+)
+if _IS_DEFAULT_MODE_ONLY:
+    os.environ.pop("CUBLAS_WORKSPACE_CONFIG", None)
+else:
+    os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
 
 import argparse  # noqa: E402
 import gc  # noqa: E402
@@ -35,7 +46,6 @@ import math  # noqa: E402
 import platform  # noqa: E402
 import random  # noqa: E402
 import subprocess  # noqa: E402
-import sys  # noqa: E402
 import time  # noqa: E402
 from collections import Counter  # noqa: E402
 from collections.abc import Mapping, Sequence  # noqa: E402
@@ -65,6 +75,12 @@ from verirl.rollout.determinism import (  # noqa: E402
     parameter_l2_linf_diff,
     recommended_hf_attn_implementation,
     seed_all_rngs,
+)
+from verirl.run_fingerprint import (  # noqa: E402
+    build_complete_grpo_fingerprint_payload,
+    compute_checkpoint_digest,
+    compute_full_config_fingerprint,
+    verify_completed_run_artifacts,
 )
 from verirl.schema import dump_rollouts, load_rollouts  # noqa: E402
 from verirl.verifiers.base import TaskExample, load_task_examples  # noqa: E402
@@ -270,170 +286,6 @@ def _env_metadata(model_name: str, device: torch.device) -> dict[str, Any]:
     }
 
 
-def compute_checkpoint_digest(ckpt_dir: Path) -> str:
-    """Compute a deterministic SHA-256 over all saved checkpoint files."""
-    if not ckpt_dir.exists():
-        return ""
-    hasher = hashlib.sha256()
-    files = sorted(p for p in ckpt_dir.rglob("*") if p.is_file())
-    if not files:
-        return ""
-    for fp in files:
-        rel = fp.relative_to(ckpt_dir).as_posix()
-        hasher.update(rel.encode("utf-8"))
-        hasher.update(b":")
-        hasher.update(fp.read_bytes())
-        hasher.update(b"\n")
-    return hasher.hexdigest()
-
-
-def compute_full_config_fingerprint(payload: Mapping[str, Any]) -> str:
-    """Compute a canonical SHA-256 fingerprint over the complete run configuration."""
-    raw = json.dumps(payload, ensure_ascii=False, sort_keys=True)
-    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
-
-
-def build_complete_grpo_fingerprint_payload(
-    *,
-    arm: str,
-    spec: Mapping[str, Any],
-    grpo_cfg: GRPOConfig,
-    model_name: str,
-    model_revision: str,
-    dataset_digest: str,
-    sft_checkpoint_digest: str,
-    lora_config: Mapping[str, Any],
-    seeds: Mapping[str, Any],
-    prompt_ids: Sequence[str],
-    determinism_cfg: DeterminismConfig,
-    repeat_idx: int = 0,
-) -> dict[str, Any]:
-    """Build an exhaustive fingerprint payload covering every training hyperparameter & knob."""
-    return {
-        "algorithm": "grpo",
-        "algorithm_impl_version": ALGO_IMPL_VERSION,
-        "arm": arm,
-        "repeat_idx": int(repeat_idx),
-        "model_name": model_name,
-        "model_revision": model_revision,
-        "dataset_digest": dataset_digest,
-        "sft_checkpoint_digest": sft_checkpoint_digest,
-        "lora": dict(lora_config),
-        "seeds": dict(seeds),
-        "prompt_ids": list(prompt_ids),
-        "verifier": {
-            "recipe": spec["recipe"],
-            "strict_verifier": spec["strict_verifier"],
-            "format_weight": spec["format_weight"],
-            "false_call_penalty": spec["false_call_penalty"],
-            "over_clarify_reward": spec["over_clarify_reward"],
-        },
-        "advantage": {
-            "std_norm": grpo_cfg.std_norm,
-            "length_norm": grpo_cfg.length_norm,
-            "zero_var_filter": grpo_cfg.zero_var_filter,
-            "advantage_eps": grpo_cfg.advantage_eps,
-            "advantage_clip": grpo_cfg.advantage_clip,
-            "task_success_threshold": grpo_cfg.task_success_threshold,
-            "correctness_aware": grpo_cfg.correctness_aware,
-            "aux_gate_all_wrong": grpo_cfg.aux_gate_all_wrong,
-            "aux_gate_partial": grpo_cfg.aux_gate_partial,
-            "aux_gate_all_correct": grpo_cfg.aux_gate_all_correct,
-            "aux_advantage_weight": grpo_cfg.aux_advantage_weight,
-        },
-        "train": {
-            "num_steps": grpo_cfg.num_steps,
-            "prompts_per_step": grpo_cfg.prompts_per_step,
-            "num_generations": grpo_cfg.num_generations,
-            "generation_batch_size": grpo_cfg.generation_batch_size,
-            "train_micro_batch_size": grpo_cfg.train_micro_batch_size,
-            "inner_updates": grpo_cfg.inner_updates,
-            "learning_rate": grpo_cfg.learning_rate,
-            "weight_decay": grpo_cfg.weight_decay,
-            "max_grad_norm": grpo_cfg.max_grad_norm,
-            "lr_scheduler": grpo_cfg.lr_scheduler,
-            "warmup_ratio": grpo_cfg.warmup_ratio,
-            "warmup_steps": grpo_cfg.warmup_steps,
-            "clip_eps": grpo_cfg.clip_eps,
-            "clip_eps_high": grpo_cfg.clip_eps_high,
-            "kl_coef": grpo_cfg.kl_coef,
-            "kl_estimator": grpo_cfg.kl_estimator,
-            "clamp_log_ratio": grpo_cfg.clamp_log_ratio,
-            "chunk_size": grpo_cfg.chunk_size,
-            "bf16": grpo_cfg.bf16,
-            "shuffle": grpo_cfg.shuffle,
-        },
-        "generation": {
-            "max_new_tokens": grpo_cfg.max_new_tokens,
-            "max_prompt_tokens": grpo_cfg.max_prompt_tokens,
-            "do_sample": grpo_cfg.do_sample,
-            "temperature": grpo_cfg.temperature,
-            "top_p": grpo_cfg.top_p,
-            "top_k": grpo_cfg.top_k,
-            "repetition_penalty": grpo_cfg.repetition_penalty,
-        },
-        "determinism": determinism_cfg.to_dict(),
-    }
-
-
-def verify_completed_run_artifacts(
-    run_dir: Path,
-    *,
-    expected_dataset_digest: str,
-    expected_config_fp: str,
-    expected_eval_splits: Sequence[str],
-    expected_sft_ckpt_digest: str | None = None,
-    require_pos_swap: bool = True,
-    require_rollouts: bool = True,
-    require_trajectory: bool = False,
-    require_checkpoint: bool = True,
-) -> bool:
-    """Strictly verify manifest digests and all required on-disk artifacts before skipping."""
-    mf = run_dir / "run_manifest.json"
-    if not mf.exists():
-        return False
-    try:
-        data = json.loads(mf.read_text(encoding="utf-8"))
-    except Exception:
-        return False
-    if data.get("status") != "completed":
-        return False
-    if data.get("dataset_digest") != expected_dataset_digest:
-        return False
-    if data.get("config_fingerprint") != expected_config_fp:
-        return False
-    if expected_sft_ckpt_digest is not None:
-        if data.get("sft_checkpoint_digest") != expected_sft_ckpt_digest:
-            return False
-    if require_checkpoint:
-        ckpt_dir = run_dir / "checkpoint"
-        if not ckpt_dir.exists():
-            return False
-        actual_ckpt_dig = compute_checkpoint_digest(ckpt_dir)
-        if not actual_ckpt_dig:
-            return False
-        recorded_ckpt_dig = data.get("checkpoint_digest")
-        if recorded_ckpt_dig and recorded_ckpt_dig != actual_ckpt_dig:
-            return False
-    if require_rollouts:
-        if not (run_dir / "rollouts.jsonl").exists() or not (run_dir / "metrics.jsonl").exists():
-            return False
-    if require_trajectory:
-        if not (run_dir / "trajectory_audit.json").exists():
-            return False
-    for sn in expected_eval_splits:
-        if not (run_dir / f"predictions_{sn}.jsonl").exists():
-            return False
-        if not (run_dir / f"eval_{sn}.json").exists():
-            return False
-        if require_pos_swap:
-            if not (run_dir / f"predictions_{sn}_pos_swap.jsonl").exists():
-                return False
-            if not (run_dir / f"eval_{sn}_pos_swap.json").exists():
-                return False
-    return True
-
-
 def verify_frozen_data_readonly(data_dir: Path) -> dict[str, Any]:
     """Read and verify the frozen v2 dataset strictly read-only (never modifies data_dir)."""
     manifest_path = data_dir / "manifest.json"
@@ -442,11 +294,24 @@ def verify_frozen_data_readonly(data_dir: Path) -> dict[str, Any]:
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     if manifest.get("audit_passed") is not True or manifest.get("protocol_version") != "v2.0":
         raise RuntimeError(f"Invalid frozen dataset manifest in {data_dir}.")
-    for split_name, expected in manifest.get("split_digests", {}).items():
+    split_digests = manifest.get("split_digests", {})
+    stress_digests = manifest.get("position_swap_stress_digests", {})
+    required_splits = {"train", "dev", "id_test", "ood_test"}
+    required_stress = {"dev", "id_test", "ood_test"}
+    if not required_splits.issubset(set(split_digests.keys())):
+        raise RuntimeError(
+            f"Incomplete split_digests in {manifest_path}: {sorted(split_digests.keys())}"
+        )
+    if not required_stress.issubset(set(stress_digests.keys())):
+        raise RuntimeError(
+            f"Incomplete position_swap_stress_digests in {manifest_path}: "
+            f"{sorted(stress_digests.keys())}"
+        )
+    for split_name, expected in split_digests.items():
         p = data_dir / f"{split_name}.jsonl"
         if not p.exists() or compute_split_digest(load_task_examples(p)) != expected:
             raise RuntimeError(f"Frozen split digest mismatch for {p}.")
-    for split_name, expected in manifest.get("position_swap_stress_digests", {}).items():
+    for split_name, expected in stress_digests.items():
         p = data_dir / f"{split_name}_pos_swap.jsonl"
         if not p.exists() or compute_split_digest(load_task_examples(p)) != expected:
             raise RuntimeError(f"Frozen stress-split digest mismatch for {p}.")
@@ -462,17 +327,16 @@ def build_decoupled_prompt_schedule(
     order_seed: int = 0,
     legacy_v2_schedule_seed: int | None = None,
 ) -> tuple[list[TaskExample], dict[str, Any]]:
-    """Build a balanced prompt schedule with decoupled ``prompt_set_seed`` and ``order_seed``.
+    """Build a balanced prompt schedule with strictly orthogonal set selection and ordering.
 
-    When ``legacy_v2_schedule_seed`` is provided, reproduces the exact v2.0
-    ``build_v2_prompt_schedule`` selection and order so v2.1.1 determinism tests match
-    the exact V2.0 formal prompt stream.
-    When ``legacy_v2_schedule_seed`` is None:
-      - ``prompt_set_seed`` determines WHICH 24 balanced prompts are selected (10 call /
-        9 clarify / 5 refuse, balanced across EN/ZH and target_tool_position 0/1).
-      - ``order_seed`` independently permutes the presentation order of that exact fixed
-        24-prompt set (`order_seed == 0` preserves the base paired order; `order_seed > 0`
-        permutes step order and within-step prompt pairing without changing the prompt set).
+    - When ``legacy_v2_schedule_seed`` is provided, reproduces the exact V2.0
+      ``build_v2_prompt_schedule`` selection and order (for v2.1.1 determinism audits).
+    - When ``legacy_v2_schedule_seed`` is None:
+      1. ``prompt_set_seed`` ONLY selects the 24 stratified prompts (10 call / 9 clarify /
+         5 refuse, balanced EN/ZH and target_tool_position 0/1) and sorts each action bucket
+         canonically by ``prompt_id`` so ``prompt_set_seed`` NEVER influences slot ordering.
+      2. ``order_seed`` ALONE controls the pairing and step-slot permutation of that fixed
+         24-prompt set.
     """
     total_needed = num_steps * prompts_per_step
     base_seed = (
@@ -516,33 +380,51 @@ def build_decoupled_prompt_schedule(
             ptr += 1
             if ptr > k * 10 and len(chosen) < k:
                 break
-        rng.shuffle(chosen)
+        if legacy_v2_schedule_seed is not None:
+            rng.shuffle(chosen)
+        else:
+            chosen.sort(key=lambda e: e.prompt_id)
         selected_by_action[action] = chosen
 
-    non_call = selected_by_action["clarify"] + selected_by_action["refuse"]
-    rng.shuffle(non_call)
-    calls = list(selected_by_action["call"])
-    rng.shuffle(calls)
+    if legacy_v2_schedule_seed is not None:
+        non_call = selected_by_action["clarify"] + selected_by_action["refuse"]
+        rng.shuffle(non_call)
+        calls = list(selected_by_action["call"])
+        rng.shuffle(calls)
 
-    step_pairs: list[list[TaskExample]] = []
-    while calls and non_call:
-        pair = [calls.pop(), non_call.pop()]
-        rng.shuffle(pair)
-        step_pairs.append(pair)
-    rem = calls + non_call
-    rng.shuffle(rem)
-    for idx in range(0, len(rem), prompts_per_step):
-        step_pairs.append(rem[idx : idx + prompts_per_step])
+        step_pairs: list[list[TaskExample]] = []
+        while calls and non_call:
+            pair = [calls.pop(), non_call.pop()]
+            rng.shuffle(pair)
+            step_pairs.append(pair)
+        rem = calls + non_call
+        rng.shuffle(rem)
+        for idx in range(0, len(rem), prompts_per_step):
+            step_pairs.append(rem[idx : idx + prompts_per_step])
 
-    rng.shuffle(step_pairs)
-    schedule = [ex for pair in step_pairs for ex in pair][:total_needed]
-
-    if legacy_v2_schedule_seed is None and order_seed != 0:
-        # Permute the EXACT same 24 prompts using order_seed only (preserving prompt set!)
+        rng.shuffle(step_pairs)
+        schedule = [ex for pair in step_pairs for ex in pair][:total_needed]
+    else:
+        # Strictly orthogonal ordering controlled SOLELY by order_seed!
         ord_rng = random.Random(int(order_seed) * 10007 + 7919)
-        reordered = list(schedule)
-        ord_rng.shuffle(reordered)
-        schedule = reordered
+        calls = sorted(selected_by_action["call"], key=lambda e: e.prompt_id)
+        non_call = sorted(
+            selected_by_action["clarify"] + selected_by_action["refuse"],
+            key=lambda e: e.prompt_id,
+        )
+        ord_rng.shuffle(calls)
+        ord_rng.shuffle(non_call)
+        step_pairs = []
+        while calls and non_call:
+            pair = [calls.pop(), non_call.pop()]
+            ord_rng.shuffle(pair)
+            step_pairs.append(pair)
+        rem = calls + non_call
+        ord_rng.shuffle(rem)
+        for idx in range(0, len(rem), prompts_per_step):
+            step_pairs.append(rem[idx : idx + prompts_per_step])
+        ord_rng.shuffle(step_pairs)
+        schedule = [ex for pair in step_pairs for ex in pair][:total_needed]
 
     prompt_set_digest = hashlib.sha256(
         ",".join(sorted(e.prompt_id for e in schedule)).encode("utf-8")
@@ -875,17 +757,33 @@ def _compute_rollout_telemetry(
     }
 
 
-def _load_adapter_state_dict(ckpt_dir: Path) -> dict[str, torch.Tensor]:
-    sf = ckpt_dir / "adapter_model.safetensors"
-    if sf.exists():
-        from safetensors.torch import load_file
+def _load_adapter_state_dict(
+    ckpt_dir: Path,
+    *,
+    adapter_name: str = "policy",
+) -> dict[str, torch.Tensor]:
+    """Load trainable adapter weights, supporting dual-adapter (``checkpoint/policy/``) layouts."""
+    candidates = [
+        ckpt_dir / adapter_name / "adapter_model.safetensors",
+        ckpt_dir / adapter_name / "adapter_model.bin",
+        ckpt_dir / "adapter_model.safetensors",
+        ckpt_dir / "adapter_model.bin",
+    ]
+    for path in candidates:
+        if path.exists():
+            if path.suffix == ".safetensors":
+                from safetensors.torch import load_file
 
-        return {k: v.cpu() for k, v in load_file(str(sf)).items()}
-    pt = ckpt_dir / "adapter_model.bin"
-    if pt.exists():
-        raw = torch.load(str(pt), map_location="cpu", weights_only=True)
-        return {k: v.cpu() for k, v in raw.items()}
-    raise FileNotFoundError(f"No adapter weights found in {ckpt_dir}")
+                state = {k: v.cpu() for k, v in load_file(str(path)).items()}
+            else:
+                raw = torch.load(str(path), map_location="cpu", weights_only=True)
+                state = {k: v.cpu() for k, v in raw.items()}
+            if not state:
+                raise RuntimeError(f"Loaded empty adapter state dict from {path}")
+            return state
+    raise FileNotFoundError(
+        f"No adapter weights found under {ckpt_dir} (checked adapter={adapter_name!r} and root)."
+    )
 
 
 def _prediction_agreement(path_a: Path, path_b: Path) -> dict[str, Any]:
@@ -1193,18 +1091,65 @@ def _run_grpo_experiment(
     fp_payload = build_complete_grpo_fingerprint_payload(
         arm=arm,
         spec=spec,
-        grpo_cfg=grpo_cfg,
+        train_params={
+            "num_steps": grpo_cfg.num_steps,
+            "prompts_per_step": grpo_cfg.prompts_per_step,
+            "num_generations": grpo_cfg.num_generations,
+            "generation_batch_size": grpo_cfg.generation_batch_size,
+            "train_micro_batch_size": grpo_cfg.train_micro_batch_size,
+            "inner_updates": grpo_cfg.inner_updates,
+            "learning_rate": grpo_cfg.learning_rate,
+            "weight_decay": grpo_cfg.weight_decay,
+            "max_grad_norm": grpo_cfg.max_grad_norm,
+            "lr_scheduler": grpo_cfg.lr_scheduler,
+            "warmup_ratio": grpo_cfg.warmup_ratio,
+            "warmup_steps": grpo_cfg.warmup_steps,
+            "clip_eps": grpo_cfg.clip_eps,
+            "clip_eps_high": grpo_cfg.clip_eps_high,
+            "kl_coef": grpo_cfg.kl_coef,
+            "kl_estimator": grpo_cfg.kl_estimator,
+            "clamp_log_ratio": grpo_cfg.clamp_log_ratio,
+            "std_norm": grpo_cfg.std_norm,
+            "length_norm": grpo_cfg.length_norm,
+            "zero_var_filter": grpo_cfg.zero_var_filter,
+            "advantage_eps": grpo_cfg.advantage_eps,
+            "advantage_clip": grpo_cfg.advantage_clip,
+            "task_success_threshold": grpo_cfg.task_success_threshold,
+            "correctness_aware": grpo_cfg.correctness_aware,
+            "aux_gate_all_wrong": grpo_cfg.aux_gate_all_wrong,
+            "aux_gate_partial": grpo_cfg.aux_gate_partial,
+            "aux_gate_all_correct": grpo_cfg.aux_gate_all_correct,
+            "aux_advantage_weight": grpo_cfg.aux_advantage_weight,
+            "max_new_tokens": grpo_cfg.max_new_tokens,
+            "max_prompt_tokens": grpo_cfg.max_prompt_tokens,
+            "do_sample": grpo_cfg.do_sample,
+            "temperature": grpo_cfg.temperature,
+            "top_p": grpo_cfg.top_p,
+            "top_k": grpo_cfg.top_k,
+            "repetition_penalty": grpo_cfg.repetition_penalty,
+            "chunk_size": grpo_cfg.chunk_size,
+            "bf16": grpo_cfg.bf16,
+            "shuffle": grpo_cfg.shuffle,
+        },
         model_name=model_name,
         model_revision=env_info["model_revision"],
+        tokenizer_revision=env_info["model_revision"],
         dataset_digest=data_digest,
+        stress_digests={
+            k: compute_split_digest(v[1]) for k, v in eval_splits.items()
+        }
+        if eval_pos_swap
+        else {},
         sft_checkpoint_digest=sft_ckpt_digest,
         lora_config=lora_meta,
         seeds=seeds,
         prompt_ids=schedule_meta["prompt_ids"],
-        determinism_cfg=det_cfg,
+        determinism_config=det_cfg.to_dict(),
+        algorithm_impl_version=ALGO_IMPL_VERSION,
         repeat_idx=repeat_idx,
     )
     cfg_fp = compute_full_config_fingerprint(fp_payload)
+    expected_counts = {sn: len(exs[0]) for sn, exs in eval_splits.items()}
 
     if not force and verify_completed_run_artifacts(
         run_dir,
@@ -1212,6 +1157,11 @@ def _run_grpo_experiment(
         expected_config_fp=cfg_fp,
         expected_eval_splits=list(eval_splits.keys()),
         expected_sft_ckpt_digest=sft_ckpt_digest,
+        expected_split_counts=expected_counts,
+        expected_rollout_count=grpo_cfg.num_steps
+        * grpo_cfg.prompts_per_step
+        * grpo_cfg.num_generations,
+        expected_step_count=grpo_cfg.num_steps,
         require_pos_swap=eval_pos_swap,
         require_rollouts=True,
         require_trajectory=record_trajectory,
@@ -1455,9 +1405,142 @@ def run_determinism_suite(
     data_dir: Path,
     v2_formal_dir: Path,
     out_root: Path,
+    mode_filter: str = "all",
     force: bool = False,
 ) -> dict[str, Any]:
-    """Run v2.1.1 A/A, E/E (default vs deterministic) and E/F deterministic re-verification."""
+    """Run v2.1.1 A/A, E/E (default vs deterministic) and E/F deterministic re-verification.
+
+    When ``mode_filter == "all"``, spawns two clean sequential child processes so that:
+      1. ``default`` runs in a fresh process WITHOUT ``CUBLAS_WORKSPACE_CONFIG`` and with
+         native PyTorch CUDA/TF32/SDPA defaults (zero state leakage from deterministic mode).
+      2. ``det`` runs in a fresh process WITH ``CUBLAS_WORKSPACE_CONFIG=:4096:8`` set before
+         torch/CUDA initialization and strict Deterministic Research Mode enabled.
+    Both modes hold RNG isolation policy fixed (``separate_rollout_rng=True``) so the comparison
+    cleanly isolates CUDA/PyTorch determinism controls.
+    """
+    det_root = out_root / "determinism"
+    det_root.mkdir(parents=True, exist_ok=True)
+    t_all0 = time.perf_counter()
+
+    if mode_filter == "all":
+        script_path = Path(__file__).resolve()
+        for sub_mode in ("default", "det"):
+            sub_env = dict(os.environ)
+            if sub_mode == "default":
+                sub_env.pop("CUBLAS_WORKSPACE_CONFIG", None)
+            else:
+                sub_env["CUBLAS_WORKSPACE_CONFIG"] = ":4096:8"
+            cmd = [
+                sys.executable,
+                str(script_path),
+                "--suite",
+                "determinism",
+                "--mode-filter",
+                sub_mode,
+                "--model",
+                model_name,
+                "--data-dir",
+                str(data_dir),
+                "--v2-formal-dir",
+                str(v2_formal_dir),
+                "--out-root",
+                str(out_root),
+            ]
+            if force:
+                cmd.append("--force")
+            print(f"\n=== Launching process-isolated v2.1.1 determinism sub-mode: {sub_mode} ===")
+            subprocess.run(cmd, env=sub_env, check=True)
+
+        # Aggregate all completed runs from both isolated subprocesses
+        data_manifest = verify_frozen_data_readonly(data_dir)
+        data_digest = str(data_manifest["dataset_digest"])
+        env_info = _env_metadata(
+            model_name, torch.device("cuda:0") if torch.cuda.is_available() else torch.device("cpu")
+        )
+        run_dirs: dict[str, Path] = {}
+        manifests: dict[str, dict[str, Any]] = {}
+        for seed in (17, 29):
+            for arm in ("A", "E"):
+                for m_name in ("default", "det"):
+                    for rep in (1, 2):
+                        key = f"seed{seed}_{arm}_{m_name}_r{rep}"
+                        rdir = det_root / key
+                        run_dirs[key] = rdir
+                        manifests[key] = json.loads(
+                            (rdir / "run_manifest.json").read_text(encoding="utf-8")
+                        )
+        for seed in (17, 29, 53):
+            if seed == 53:
+                ke = "seed53_E_det_r1"
+                run_dirs[ke] = det_root / ke
+                manifests[ke] = json.loads(
+                    (det_root / ke / "run_manifest.json").read_text(encoding="utf-8")
+                )
+            kf = f"seed{seed}_F_det_r1"
+            run_dirs[kf] = det_root / kf
+            manifests[kf] = json.loads(
+                (det_root / kf / "run_manifest.json").read_text(encoding="utf-8")
+            )
+
+        repeat_comparisons: list[dict[str, Any]] = []
+        for seed in (17, 29):
+            for arm in ("A", "E"):
+                for m_name in ("default", "det"):
+                    k1 = f"seed{seed}_{arm}_{m_name}_r1"
+                    k2 = f"seed{seed}_{arm}_{m_name}_r2"
+                    repeat_comparisons.append(
+                        _compare_pair_runs(
+                            f"seed{seed} {arm}/{arm} ({m_name})",
+                            run_dirs[k1],
+                            run_dirs[k2],
+                        )
+                    )
+
+        ef_comparisons: list[dict[str, Any]] = []
+        for seed in (17, 29, 53):
+            ke = f"seed{seed}_E_det_r1"
+            kf = f"seed{seed}_F_det_r1"
+            ef_comparisons.append(
+                _compare_pair_runs(
+                    f"seed{seed} E vs F (det)",
+                    run_dirs[ke],
+                    run_dirs[kf],
+                )
+            )
+
+        summary = {
+            "suite": "v2_1_1_determinism",
+            "process_isolated_modes": True,
+            "dataset_digest": data_digest,
+            "env": env_info,
+            "total_wall_seconds": round(time.perf_counter() - t_all0, 2),
+            "num_runs": len(manifests),
+            "repeat_comparisons": repeat_comparisons,
+            "ef_deterministic_comparisons": ef_comparisons,
+            "runs": {
+                k: {
+                    "run_id": m["run_id"],
+                    "arm": m["arm"],
+                    "allow_tf32_cudnn": m.get("determinism_report", {}).get("allow_tf32_cudnn"),
+                    "cublas_workspace_config": m.get("determinism_report", {}).get(
+                        "cublas_workspace_config"
+                    ),
+                    "gpu_train_seconds": m["gpu_train_seconds"],
+                    "gpu_eval_seconds": m["gpu_eval_seconds"],
+                    "peak_vram_mib": m["peak_vram_mib"],
+                    "ood_strict": m["evals"]["ood_test"]["summary"]["end_to_end_success_rate"],
+                    "ood_call": m["evals"]["ood_test"]["summary"]["correct_call_rate"],
+                    "ood_fc": m["evals"]["ood_test"]["summary"]["false_call_rate"],
+                    "id_strict": m["evals"]["id_test"]["summary"]["end_to_end_success_rate"],
+                }
+                for k, m in manifests.items()
+            },
+        }
+        out_json = det_root / "determinism_summary.json"
+        _write_json(out_json, summary)
+        print(f"\n=== Completed v2.1.1 DETERMINISM suite -> {out_json} ===")
+        return summary
+
     if not torch.cuda.is_available():
         raise RuntimeError("CUDA GPU required for v2.1.1 determinism suite.")
     device = torch.device("cuda:0")
@@ -1481,12 +1564,10 @@ def run_determinism_suite(
         "ood_test": (ood_test_examples, ood_swap_examples),
     }
 
-    det_root = out_root / "determinism"
-    det_root.mkdir(parents=True, exist_ok=True)
     default_cfg = DeterminismConfig(
         enabled=False,
         precision="bf16",
-        separate_rollout_rng=False,
+        separate_rollout_rng=True,
     )
     strict_det_cfg = DeterminismConfig(
         enabled=True,
@@ -1501,35 +1582,29 @@ def run_determinism_suite(
         separate_rollout_rng=True,
     )
 
-    t_all0 = time.perf_counter()
-    manifests: dict[str, dict[str, Any]] = {}
-    run_dirs: dict[str, Path] = {}
-
-    # 1. A/A & E/E repeats (default vs deterministic) on Seed 17 & Seed 29 using exact V2.0 SFT
-    for seed in (17, 29):
-        sft_ckpt = v2_formal_dir / f"seed{seed}" / "SFT" / "checkpoint"
-        sched, sched_meta = build_decoupled_prompt_schedule(
-            train_examples, num_steps=12, prompts_per_step=2, legacy_v2_schedule_seed=seed
-        )
-        seeds_dict = {
-            "data_seed": 42,
-            "sft_seed": seed,
-            "schedule_seed": seed,
-            "prompt_set_seed": seed,
-            "order_seed": 0,
-            "rollout_seed": seed,
-            "optimizer_seed": seed,
-            "bootstrap_seed": 2026,
-        }
-        for arm in ("A", "E"):
-            for mode_name, d_cfg in (("default", default_cfg), ("det", strict_det_cfg)):
+    manifests_sub: dict[str, dict[str, Any]] = {}
+    if mode_filter == "default":
+        for seed in (17, 29):
+            sft_ckpt = v2_formal_dir / f"seed{seed}" / "SFT" / "checkpoint"
+            sched, sched_meta = build_decoupled_prompt_schedule(
+                train_examples, num_steps=12, prompts_per_step=2, legacy_v2_schedule_seed=seed
+            )
+            seeds_dict = {
+                "data_seed": 42,
+                "sft_seed": seed,
+                "schedule_seed": seed,
+                "prompt_set_seed": seed,
+                "order_seed": 0,
+                "rollout_seed": seed,
+                "optimizer_seed": seed,
+                "bootstrap_seed": 2026,
+            }
+            for arm in ("A", "E"):
                 for rep in (1, 2):
-                    key = f"seed{seed}_{arm}_{mode_name}_r{rep}"
-                    rdir = det_root / key
-                    run_dirs[key] = rdir
-                    manifests[key] = _run_grpo_experiment(
+                    key = f"seed{seed}_{arm}_default_r{rep}"
+                    manifests_sub[key] = _run_grpo_experiment(
                         run_id=f"v2_1_det_{key}",
-                        run_dir=rdir,
+                        run_dir=det_root / key,
                         arm=arm,
                         model_name=model_name,
                         sft_ckpt_dir=sft_ckpt,
@@ -1541,37 +1616,93 @@ def run_determinism_suite(
                         env_info=env_info,
                         device=device,
                         seeds=seeds_dict,
-                        det_cfg=d_cfg,
+                        det_cfg=default_cfg,
                         record_trajectory=True,
                         eval_pos_swap=False,
                         repeat_idx=rep,
                         force=force,
                     )
-
-    # 2. E/F deterministic re-verification on Seeds 17, 29, 53 (reusing E_det_r1 on 17 & 29!)
-    for seed in (17, 29, 53):
-        sft_ckpt = v2_formal_dir / f"seed{seed}" / "SFT" / "checkpoint"
-        sched, sched_meta = build_decoupled_prompt_schedule(
-            train_examples, num_steps=12, prompts_per_step=2, legacy_v2_schedule_seed=seed
-        )
-        seeds_dict = {
-            "data_seed": 42,
-            "sft_seed": seed,
-            "schedule_seed": seed,
-            "prompt_set_seed": seed,
-            "order_seed": 0,
-            "rollout_seed": seed,
-            "optimizer_seed": seed,
-            "bootstrap_seed": 2026,
-        }
-        if seed == 53:
-            key_e = "seed53_E_det_r1"
-            rdir_e = det_root / key_e
-            run_dirs[key_e] = rdir_e
-            manifests[key_e] = _run_grpo_experiment(
-                run_id=f"v2_1_det_{key_e}",
-                run_dir=rdir_e,
-                arm="E",
+    elif mode_filter == "det":
+        for seed in (17, 29):
+            sft_ckpt = v2_formal_dir / f"seed{seed}" / "SFT" / "checkpoint"
+            sched, sched_meta = build_decoupled_prompt_schedule(
+                train_examples, num_steps=12, prompts_per_step=2, legacy_v2_schedule_seed=seed
+            )
+            seeds_dict = {
+                "data_seed": 42,
+                "sft_seed": seed,
+                "schedule_seed": seed,
+                "prompt_set_seed": seed,
+                "order_seed": 0,
+                "rollout_seed": seed,
+                "optimizer_seed": seed,
+                "bootstrap_seed": 2026,
+            }
+            for arm in ("A", "E"):
+                for rep in (1, 2):
+                    key = f"seed{seed}_{arm}_det_r{rep}"
+                    manifests_sub[key] = _run_grpo_experiment(
+                        run_id=f"v2_1_det_{key}",
+                        run_dir=det_root / key,
+                        arm=arm,
+                        model_name=model_name,
+                        sft_ckpt_dir=sft_ckpt,
+                        tokenizer=tokenizer,
+                        scheduled_prompts=sched,
+                        schedule_meta=sched_meta,
+                        eval_splits=eval_splits,
+                        data_digest=data_digest,
+                        env_info=env_info,
+                        device=device,
+                        seeds=seeds_dict,
+                        det_cfg=strict_det_cfg,
+                        record_trajectory=True,
+                        eval_pos_swap=False,
+                        repeat_idx=rep,
+                        force=force,
+                    )
+        for seed in (17, 29, 53):
+            sft_ckpt = v2_formal_dir / f"seed{seed}" / "SFT" / "checkpoint"
+            sched, sched_meta = build_decoupled_prompt_schedule(
+                train_examples, num_steps=12, prompts_per_step=2, legacy_v2_schedule_seed=seed
+            )
+            seeds_dict = {
+                "data_seed": 42,
+                "sft_seed": seed,
+                "schedule_seed": seed,
+                "prompt_set_seed": seed,
+                "order_seed": 0,
+                "rollout_seed": seed,
+                "optimizer_seed": seed,
+                "bootstrap_seed": 2026,
+            }
+            if seed == 53:
+                ke = "seed53_E_det_r1"
+                manifests_sub[ke] = _run_grpo_experiment(
+                    run_id=f"v2_1_det_{ke}",
+                    run_dir=det_root / ke,
+                    arm="E",
+                    model_name=model_name,
+                    sft_ckpt_dir=sft_ckpt,
+                    tokenizer=tokenizer,
+                    scheduled_prompts=sched,
+                    schedule_meta=sched_meta,
+                    eval_splits=eval_splits,
+                    data_digest=data_digest,
+                    env_info=env_info,
+                    device=device,
+                    seeds=seeds_dict,
+                    det_cfg=strict_det_cfg,
+                    record_trajectory=True,
+                    eval_pos_swap=False,
+                    repeat_idx=1,
+                    force=force,
+                )
+            kf = f"seed{seed}_F_det_r1"
+            manifests_sub[kf] = _run_grpo_experiment(
+                run_id=f"v2_1_det_{kf}",
+                run_dir=det_root / kf,
+                arm="F",
                 model_name=model_name,
                 sft_ckpt_dir=sft_ckpt,
                 tokenizer=tokenizer,
@@ -1588,84 +1719,7 @@ def run_determinism_suite(
                 repeat_idx=1,
                 force=force,
             )
-        key_f = f"seed{seed}_F_det_r1"
-        rdir_f = det_root / key_f
-        run_dirs[key_f] = rdir_f
-        manifests[key_f] = _run_grpo_experiment(
-            run_id=f"v2_1_det_{key_f}",
-            run_dir=rdir_f,
-            arm="F",
-            model_name=model_name,
-            sft_ckpt_dir=sft_ckpt,
-            tokenizer=tokenizer,
-            scheduled_prompts=sched,
-            schedule_meta=sched_meta,
-            eval_splits=eval_splits,
-            data_digest=data_digest,
-            env_info=env_info,
-            device=device,
-            seeds=seeds_dict,
-            det_cfg=strict_det_cfg,
-            record_trajectory=True,
-            eval_pos_swap=False,
-            repeat_idx=1,
-            force=force,
-        )
-
-    # Pairwise trajectory & output comparisons
-    repeat_comparisons: list[dict[str, Any]] = []
-    for seed in (17, 29):
-        for arm in ("A", "E"):
-            for mode_name in ("default", "det"):
-                k1 = f"seed{seed}_{arm}_{mode_name}_r1"
-                k2 = f"seed{seed}_{arm}_{mode_name}_r2"
-                repeat_comparisons.append(
-                    _compare_pair_runs(
-                        f"seed{seed} {arm}/{arm} ({mode_name})",
-                        run_dirs[k1],
-                        run_dirs[k2],
-                    )
-                )
-
-    ef_comparisons: list[dict[str, Any]] = []
-    for seed in (17, 29, 53):
-        ke = f"seed{seed}_E_det_r1"
-        kf = f"seed{seed}_F_det_r1"
-        ef_comparisons.append(
-            _compare_pair_runs(
-                f"seed{seed} E vs F (det)",
-                run_dirs[ke],
-                run_dirs[kf],
-            )
-        )
-
-    summary = {
-        "suite": "v2_1_1_determinism",
-        "dataset_digest": data_digest,
-        "env": env_info,
-        "total_wall_seconds": round(time.perf_counter() - t_all0, 2),
-        "num_runs": len(manifests),
-        "repeat_comparisons": repeat_comparisons,
-        "ef_deterministic_comparisons": ef_comparisons,
-        "runs": {
-            k: {
-                "run_id": m["run_id"],
-                "arm": m["arm"],
-                "gpu_train_seconds": m["gpu_train_seconds"],
-                "gpu_eval_seconds": m["gpu_eval_seconds"],
-                "peak_vram_mib": m["peak_vram_mib"],
-                "ood_strict": m["evals"]["ood_test"]["summary"]["end_to_end_success_rate"],
-                "ood_call": m["evals"]["ood_test"]["summary"]["correct_call_rate"],
-                "ood_fc": m["evals"]["ood_test"]["summary"]["false_call_rate"],
-                "id_strict": m["evals"]["id_test"]["summary"]["end_to_end_success_rate"],
-            }
-            for k, m in manifests.items()
-        },
-    }
-    out_json = det_root / "determinism_summary.json"
-    _write_json(out_json, summary)
-    print(f"\n=== Completed v2.1.1 DETERMINISM suite -> {out_json} ===")
-    return summary
+    return {"sub_mode": mode_filter, "num_runs": len(manifests_sub)}
 
 
 def _extract_run_row(m: Mapping[str, Any]) -> dict[str, Any]:
@@ -1683,14 +1737,14 @@ def _extract_run_row(m: Mapping[str, Any]) -> dict[str, Any]:
         "ood_false_call": round(float(ood["false_call_rate"]), 4),
         "ood_over_clarify": round(float(ood["over_clarification_rate"]), 4),
         "ood_false_refusal": round(float(ood["false_refusal_rate"]), 4),
-        "ood_group_success": round(float(ood["tri_state_group_success_rate"]), 4),
+        "ood_group_success": round(float(ood["group_success_rate"]), 4),
         "ood_call_attempt_rate": m["evals"]["ood_test"].get("call_attempt_rate"),
         "ood_pos_swap_flip": ood_swap.get("outcome_or_action_flip_rate"),
         "id_strict_success": round(float(idt["end_to_end_success_rate"]), 4),
         "id_correct_call": round(float(idt["correct_call_rate"]), 4),
         "id_false_call": round(float(idt["false_call_rate"]), 4),
         "id_over_clarify": round(float(idt["over_clarification_rate"]), 4),
-        "id_group_success": round(float(idt["tri_state_group_success_rate"]), 4),
+        "id_group_success": round(float(idt["group_success_rate"]), 4),
         "id_pos_swap_flip": id_swap.get("outcome_or_action_flip_rate"),
         "effective_contrast_groups": tel.get("effective_contrast_groups"),
         "all_wrong_aux_adv_share": tel.get("applied_all_wrong_aux_abs_adv_share"),
@@ -2071,6 +2125,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         choices=["determinism", "causal", "all"],
         required=True,
     )
+    parser.add_argument(
+        "--mode-filter",
+        choices=["all", "default", "det"],
+        default="all",
+    )
     parser.add_argument("--model", default="Qwen/Qwen2.5-1.5B-Instruct")
     parser.add_argument("--data-dir", default="runs/v2/data_frozen")
     parser.add_argument("--v2-formal-dir", default="runs/v2/formal")
@@ -2088,6 +2147,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             data_dir=data_dir,
             v2_formal_dir=v2_formal_dir,
             out_root=out_root,
+            mode_filter=args.mode_filter,
             force=args.force,
         )
     if args.suite in ("causal", "all"):

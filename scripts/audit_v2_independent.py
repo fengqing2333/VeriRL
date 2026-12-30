@@ -406,9 +406,12 @@ def audit_v2_formal_independently(
 
     splits_out: dict[str, Any] = {}
     max_scalar_diff = 0.0
+    max_per_seed_diff = 0.0
     max_contrast_point_diff = 0.0
     max_interaction_point_diff = 0.0
+    max_ci_mc_diff = 0.0
     wtl_mismatches: list[str] = []
+    count_mismatches: list[str] = []
 
     for split_name in ("id_test", "ood_test"):
         tasks = _load_tasks_standalone(data_dir / f"{split_name}.jsonl")
@@ -451,9 +454,28 @@ def audit_v2_formal_independently(
                 mean_r = statistics.fmean(vals)
                 std_r = statistics.stdev(vals) if len(vals) > 1 else 0.0
                 between_se = std_r / math.sqrt(len(vals)) if len(vals) > 1 else 0.0
-                # Cross-check against GPU summary
+                # Cross-check mean AND per-seed counts/rates against GPU summary
                 ref_mean = float(gpu_arm_sum[arm][m_key]["mean_rate"])
                 max_scalar_diff = max(max_scalar_diff, abs(mean_r - ref_mean))
+                ref_per_seed = gpu_arm_sum[arm][m_key].get("per_seed", {})
+                for s in seeds:
+                    sc_ind = cache[(arm, s)]["scalars"][m_key]
+                    sc_ref = ref_per_seed.get(str(s), {})
+                    if not sc_ref:
+                        count_mismatches.append(f"{split_name}/{arm}/{m_key}/seed{s}: missing")
+                    else:
+                        max_per_seed_diff = max(
+                            max_per_seed_diff, abs(sc_ind["rate"] - float(sc_ref["rate"]))
+                        )
+                        if (
+                            sc_ind["count"] != sc_ref["count"]
+                            or sc_ind["denominator"] != sc_ref["denominator"]
+                        ):
+                            count_mismatches.append(
+                                f"{split_name}/{arm}/{m_key}/seed{s}: "
+                                f"ind=({sc_ind['count']}/{sc_ind['denominator']}) vs "
+                                f"ref=({sc_ref['count']}/{sc_ref['denominator']})"
+                            )
 
                 within_se: float | None = None
                 if m_key in cache[(arm, seeds[0])]["group_arrays"]:
@@ -491,6 +513,7 @@ def audit_v2_formal_independently(
             ("D - B", "D", "B"),
             ("E - D", "E", "D"),
             ("F - E", "F", "E"),
+            ("A - SFT", "A", "SFT"),
         )
         for label, ca, ba in pairs:
             for metric in ("correct_call_rate", "false_call_rate", "strict_success_rate"):
@@ -567,6 +590,14 @@ def audit_v2_formal_independently(
 
                 scen_diffs.sort()
                 hier_diffs.sort()
+                ci_lo = _percentile(scen_diffs, 2.5)
+                ci_hi = _percentile(scen_diffs, 97.5)
+                if ref_c is not None:
+                    max_ci_mc_diff = max(
+                        max_ci_mc_diff,
+                        abs(ci_lo - float(ref_c["ci_low"])),
+                        abs(ci_hi - float(ref_c["ci_high"])),
+                    )
                 contrasts_out.append(
                     {
                         "contrast": label,
@@ -577,10 +608,7 @@ def audit_v2_formal_independently(
                             str(s): round(v, 6) for s, v in zip(seeds, per_seed_d, strict=True)
                         },
                         "pooled_wtl": {"wins": w, "ties_pass": tp, "ties_fail": tf, "losses": lo},
-                        "scenario_boot_ci95": [
-                            round(_percentile(scen_diffs, 2.5), 6),
-                            round(_percentile(scen_diffs, 97.5), 6),
-                        ],
+                        "scenario_boot_ci95": [round(ci_lo, 6), round(ci_hi, 6)],
                         "hierarchical_boot_ci95": [
                             round(_percentile(hier_diffs, 2.5), 6),
                             round(_percentile(hier_diffs, 97.5), 6),
@@ -664,13 +692,19 @@ def audit_v2_formal_independently(
     return {
         "v2_formal_cross_check": {
             "max_scalar_mean_diff": max_scalar_diff,
+            "max_per_seed_rate_diff": max_per_seed_diff,
             "max_contrast_point_diff": max_contrast_point_diff,
             "max_interaction_point_diff": max_interaction_point_diff,
+            "max_scenario_ci_mc_diff": round(max_ci_mc_diff, 6),
+            "count_mismatches": count_mismatches,
             "wtl_mismatches": wtl_mismatches,
             "exact_agreement": (
                 max_scalar_diff <= 1e-12
+                and max_per_seed_diff <= 1e-12
                 and max_contrast_point_diff <= 1e-12
                 and max_interaction_point_diff <= 1e-12
+                and max_ci_mc_diff <= 0.03
+                and len(count_mismatches) == 0
                 and len(wtl_mismatches) == 0
             ),
         },
@@ -682,8 +716,9 @@ def audit_v2_1_causal_independently(
     *,
     data_dir: Path,
     causal_dir: Path,
+    expected_total_runs: int = 33,
 ) -> dict[str, Any]:
-    """Independently verify raw predictions under runs/v2_1/causal/ against causal_summary.json."""
+    """Independently verify all 33 causal runs, D-A deltas, and ANOVA SS decompositions."""
     summary_path = causal_dir / "causal_summary.json"
     if not summary_path.exists():
         return {"available": False, "reason": f"Missing {summary_path}"}
@@ -695,38 +730,62 @@ def audit_v2_1_causal_independently(
     }
     summary = json.loads(summary_path.read_text(encoding="utf-8"))
 
-    # Collect all unique run directories from cross, order, prompt_set, and sft
-    checked = 0
+    checked_ids: set[str] = set()
+    ind_rows_by_id: dict[str, dict[str, float]] = {}
     max_diff = 0.0
     mismatches: list[str] = []
 
     def _check_run_dir(run_dir: Path, row: Mapping[str, Any]) -> None:
-        nonlocal checked, max_diff
+        nonlocal max_diff
+        rid = str(row["run_id"])
+        rec_vals: dict[str, float] = {}
         for split_name, prefix in (("ood_test", "ood"), ("id_test", "id")):
             p_path = run_dir / f"predictions_{split_name}.jsonl"
             ev = _evaluate_predictions_independent(
                 tasks_by_split[split_name], _load_jsonl(p_path), evaluator
             )
-            for field_k, metric_k in (
+            field_pairs = (
                 (f"{prefix}_strict_success", "strict_success_rate"),
                 (f"{prefix}_correct_call", "correct_call_rate"),
                 (f"{prefix}_false_call", "false_call_rate"),
-            ):
-                if field_k in row:
-                    ind_val = round(ev["scalars"][metric_k]["rate"], 4)
-                    diff = abs(ind_val - float(row[field_k]))
-                    max_diff = max(max_diff, diff)
-                    if diff > 1e-4:
-                        mismatches.append(
-                            f"{row['run_id']} {field_k}: ind={ind_val} vs summary={row[field_k]}"
-                        )
-        checked += 1
+                (f"{prefix}_over_clarify", "over_clarification_rate"),
+                (f"{prefix}_group_success", "group_success_rate"),
+            )
+            for field_k, metric_k in field_pairs:
+                if field_k not in row:
+                    mismatches.append(f"{rid}: missing required field {field_k}")
+                    continue
+                ind_val = round(ev["scalars"][metric_k]["rate"], 4)
+                rec_vals[field_k] = ind_val
+                diff = abs(ind_val - float(row[field_k]))
+                max_diff = max(max_diff, diff)
+                if diff > 1e-4:
+                    mismatches.append(
+                        f"{rid} {field_k}: ind={ind_val} vs summary={row[field_k]}"
+                    )
+        checked_ids.add(rid)
+        ind_rows_by_id[rid] = rec_vals
 
-    for s_seed, row in summary.get("sft_baselines", {}).items():
+    sft_baselines = summary.get("sft_baselines", {})
+    if len(sft_baselines) != 3:
+        mismatches.append(f"Expected 3 SFT baselines, found {len(sft_baselines)}")
+    for s_seed, row in sft_baselines.items():
         _check_run_dir(causal_dir / "sft" / f"sft_seed{s_seed}", row)
-    for row in summary.get("exp4_cross_3x3x2_rows", []):
+
+    cross_rows = summary.get("exp4_cross_3x3x2_rows", [])
+    if len(cross_rows) != 18:
+        mismatches.append(f"Expected 18 exp4 cross rows, found {len(cross_rows)}")
+    cross_lookup: dict[tuple[int, int, str], dict[str, float]] = {}
+    for row in cross_rows:
         run_folder = row["run_id"].replace("v2_1_causal_", "", 1)
         _check_run_dir(causal_dir / "cross" / run_folder, row)
+        key = (
+            int(row["seeds"]["sft_seed"]),
+            int(row["seeds"]["rollout_seed"]),
+            str(row["arm"]),
+        )
+        cross_lookup[key] = ind_rows_by_id[row["run_id"]]
+
     for group_rows in summary.get("exp3a_input_order_effect", {}).values():
         for row in group_rows:
             if row["seeds"]["order_seed"] != 0:
@@ -738,9 +797,64 @@ def audit_v2_1_causal_independently(
                 run_folder = row["run_id"].replace("v2_1_causal_", "", 1)
                 _check_run_dir(causal_dir / "prompt_set" / run_folder, row)
 
+    if len(checked_ids) != expected_total_runs:
+        mismatches.append(
+            f"Expected {expected_total_runs} unique causal runs verified, got {len(checked_ids)}"
+        )
+
+    # Independently recompute exp4_d_minus_a_cells
+    da_cells = summary.get("exp4_d_minus_a_cells", [])
+    if len(da_cells) != 9:
+        mismatches.append(f"Expected 9 exp4_d_minus_a_cells, found {len(da_cells)}")
+    for cell in da_cells:
+        s, r = int(cell["sft_seed"]), int(cell["rollout_seed"])
+        if (s, r, "A") in cross_lookup and (s, r, "D") in cross_lookup:
+            ra, rd = cross_lookup[(s, r, "A")], cross_lookup[(s, r, "D")]
+            for ck, mk in (
+                ("delta_ood_strict", "ood_strict_success"),
+                ("delta_ood_call", "ood_correct_call"),
+                ("delta_ood_fc", "ood_false_call"),
+                ("delta_id_strict", "id_strict_success"),
+            ):
+                exp_d = round(rd[mk] - ra[mk], 4)
+                if abs(exp_d - float(cell[ck])) > 1e-4:
+                    mismatches.append(f"D-A cell ({s},{r}) {ck}: ind={exp_d} vs {cell[ck]}")
+
+    # Independently recompute exp4_variance_decomposition SS values
+    vdecomp = summary.get("exp4_variance_decomposition", {})
+    for arm in ("A", "D"):
+        for metric in ("ood_strict_success", "ood_correct_call", "ood_false_call"):
+            vk = f"arm_{arm}__{metric}"
+            if vk not in vdecomp:
+                mismatches.append(f"Missing variance decomposition key {vk}")
+                continue
+            vals_mat = [
+                [cross_lookup[(s, r, arm)][metric] for r in (101, 202, 303)]
+                for s in (17, 29, 53)
+                if all((s, r, arm) in cross_lookup for r in (101, 202, 303))
+            ]
+            if len(vals_mat) == 3:
+                flat = [v for row_v in vals_mat for v in row_v]
+                gm = sum(flat) / len(flat)
+                ss_tot = sum((v - gm) ** 2 for v in flat)
+                ss_sft = sum(3 * (sum(row_v) / 3 - gm) ** 2 for row_v in vals_mat)
+                ss_roll = sum(
+                    3 * (sum(vals_mat[i][j] for i in range(3)) / 3 - gm) ** 2 for j in range(3)
+                )
+                ss_int = max(0.0, ss_tot - ss_sft - ss_roll)
+                for sk, sv in (
+                    ("ss_total", ss_tot),
+                    ("ss_sft", ss_sft),
+                    ("ss_rollout", ss_roll),
+                    ("ss_sft_x_rollout", ss_int),
+                ):
+                    if abs(round(sv, 6) - float(vdecomp[vk][sk])) > 1e-5:
+                        mismatches.append(f"{vk}.{sk}: ind={sv:.6f} vs {vdecomp[vk][sk]}")
+
     return {
         "available": True,
-        "runs_verified": checked,
+        "runs_verified": len(checked_ids),
+        "expected_runs": expected_total_runs,
         "max_rate_diff": max_diff,
         "mismatches": mismatches,
         "exact_agreement": len(mismatches) == 0,
