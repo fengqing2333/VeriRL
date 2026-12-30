@@ -5,6 +5,7 @@ import math
 import pytest
 
 from verirl.compare import (
+    compute_v2_1_extended_multiseed_stats,
     compute_v2_multiseed_paired_analysis,
     validate_predictions_against_tasks,
 )
@@ -189,3 +190,45 @@ def test_v2_multiseed_paired_bootstrap_exact_math_and_verdicts() -> None:
 
     int_by_m = {x["metric"]: x for x in res["interactions"]}
     assert math.isclose(int_by_m["correct_call_rate"]["point_estimate"], 0.0)
+
+
+def test_v2_1_extended_multiseed_variance_decomposition_and_hierarchical_boot() -> None:
+    bundle = generate_tool_use_v2_splits(
+        seed=42,
+        train_groups=24,
+        dev_groups=24,
+        id_test_groups=24,
+        ood_groups=24,
+        verify=False,
+    )
+    ood = bundle.splits["ood_test"]
+    gold = _make_gold_preds(ood)
+    over_cl = _make_over_clarify_preds(ood)
+
+    # Seed 17 & 53: A collapses to over_cl; Seed 29: A matches gold -> non-zero between-seed std!
+    arm_preds = {
+        "SFT": {17: gold, 29: gold, 53: gold},
+        "A": {17: over_cl, 29: gold, 53: over_cl},
+        "D": {17: gold, 29: gold, 53: gold},
+    }
+    ext = compute_v2_1_extended_multiseed_stats(
+        ood,
+        arm_preds,
+        seeds=[17, 29, 53],
+        arm_order=["SFT", "A", "D"],
+        pairwise_contrasts=(("D - A", "D", "A"), ("D - SFT", "D", "SFT")),
+        num_bootstrap=400,
+        bootstrap_seed=2026,
+        split_name="ood_test",
+    )
+    a_cc = ext["arm_variance_decomposition"]["A"]["correct_call_rate"]
+    assert a_cc["seed_std"] > 0.5
+    assert a_cc["between_seed_se"] > 0.0
+    assert "small_k_hierarchical_caveat" in ext["statistical_limitations"]
+
+    hc_map = {(h["contrast_name"], h["metric"]): h for h in ext["hierarchical_contrasts"]}
+    da = hc_map[("D - A", "correct_call_rate")]
+    # Hierarchical CI widens relative to fixed-seed scenario CI when seeds disagree strongly
+    scen_w = da["scenario_ci95"][1] - da["scenario_ci95"][0]
+    hier_w = da["hierarchical_ci95"][1] - da["hierarchical_ci95"][0]
+    assert hier_w >= scen_w

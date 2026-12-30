@@ -1322,3 +1322,179 @@ def compute_v2_multiseed_paired_analysis(
         "interactions": interactions_out,
         "per_prompt_strict_success": per_prompt_outcomes,
     }
+
+
+def compute_v2_1_extended_multiseed_stats(
+    tasks: Sequence[TaskExample],
+    arm_seed_predictions: Mapping[str, Mapping[int, Sequence[PredictionRecord]]],
+    *,
+    seeds: Sequence[int],
+    arm_order: Sequence[str],
+    expected_split_digest: str | None = None,
+    recorded_digests: Mapping[tuple[str, int], str | None] | None = None,
+    pairwise_contrasts: Sequence[tuple[str, str, str]] = (
+        ("D - A", "D", "A"),
+        ("D - SFT", "D", "SFT"),
+        ("B - A", "B", "A"),
+        ("C - A", "C", "A"),
+        ("D - C", "D", "C"),
+        ("D - B", "D", "B"),
+        ("E - D", "E", "D"),
+        ("F - E", "F", "E"),
+    ),
+    primary_metrics: Sequence[str] = (
+        "correct_call_rate",
+        "false_call_rate",
+        "strict_success_rate",
+    ),
+    num_bootstrap: int = 5000,
+    bootstrap_seed: int = 2026,
+    split_name: str = "ood_test",
+) -> dict[str, Any]:
+    """Extended v2.1 multi-seed statistics separating within-seed vs between-seed uncertainty.
+
+    Adds:
+      - Cross-seed sample standard deviation (``seed_std``), ``between_seed_se``,
+        and average ``within_seed_scenario_se``.
+      - Two-stage hierarchical bootstrap 95% CIs (resampling training seeds AND
+        scenario groups jointly), alongside fixed-seed scenario-level bootstrap CIs.
+      - Explicit independence & small-K warnings (fixed test items across seeds are
+        correlated; K=3 seeds yields only 3^3=27 discrete seed multisets).
+    """
+    base = compute_v2_multiseed_paired_analysis(
+        tasks,
+        arm_seed_predictions,
+        seeds=seeds,
+        arm_order=arm_order,
+        expected_split_digest=expected_split_digest,
+        recorded_digests=recorded_digests,
+        pairwise_contrasts=pairwise_contrasts,
+        primary_metrics=primary_metrics,
+        num_bootstrap=num_bootstrap,
+        bootstrap_seed=bootstrap_seed,
+        split_name=split_name,
+    )
+
+    group_ids = sorted({ex.group_id for ex in tasks})
+    evaluator = ToolUseHeldoutEvaluator()
+    split_digest = compute_split_digest(tasks)
+    eval_cache: dict[tuple[str, int], dict[str, Any]] = {}
+    for arm in arm_order:
+        for seed in seeds:
+            rec_dig = recorded_digests.get((arm, seed)) if recorded_digests is not None else None
+            pmap = validate_predictions_against_tasks(
+                tasks,
+                arm_seed_predictions[arm][seed],
+                expected_split_digest=split_digest,
+                recorded_split_digest=rec_dig,
+                label=f"{split_name}/{arm}/seed{seed}",
+            )
+            eval_cache[(arm, seed)] = _evaluate_run_group_arrays(tasks, pmap, group_ids, evaluator)
+
+    rng = np.random.default_rng(bootstrap_seed + 17)
+    scen_idx = rng.integers(0, len(group_ids), size=(num_bootstrap, len(group_ids)))
+    seed_arr = list(seeds)
+    k_seeds = len(seed_arr)
+    seed_boot_idx = rng.integers(0, k_seeds, size=(num_bootstrap, k_seeds))
+
+    arm_variance_decomp: dict[str, Any] = {}
+    for arm in arm_order:
+        arm_variance_decomp[arm] = {}
+        for metric in primary_metrics:
+            rates = [eval_cache[(arm, s)]["scalars"][metric]["rate"] for s in seed_arr]
+            mean_r = float(np.mean(rates))
+            std_r = float(np.std(rates, ddof=1)) if k_seeds > 1 else 0.0
+            between_se = float(std_r / np.sqrt(k_seeds)) if k_seeds > 1 else 0.0
+            within_ses = [
+                float(
+                    np.std(
+                        _ratio_from_boot(
+                            eval_cache[(arm, s)]["nums"][metric],
+                            eval_cache[(arm, s)]["dens"][metric],
+                            scen_idx,
+                        ),
+                        ddof=1,
+                    )
+                )
+                for s in seed_arr
+            ]
+            arm_variance_decomp[arm][metric] = {
+                "per_seed": {str(s): r for s, r in zip(seed_arr, rates, strict=True)},
+                "mean": mean_r,
+                "seed_std": std_r,
+                "seed_min": float(min(rates)),
+                "seed_max": float(max(rates)),
+                "between_seed_se": between_se,
+                "within_seed_scenario_se": float(np.mean(within_ses)),
+            }
+
+    hierarchical_contrasts: list[dict[str, Any]] = []
+    for label, cand_arm, base_arm in pairwise_contrasts:
+        if cand_arm not in arm_seed_predictions or base_arm not in arm_seed_predictions:
+            continue
+        for metric in primary_metrics:
+            # Per-seed bootstrap vectors: shape (k_seeds, num_bootstrap)
+            per_seed_boots = np.stack(
+                [
+                    _ratio_from_boot(
+                        eval_cache[(cand_arm, s)]["nums"][metric],
+                        eval_cache[(cand_arm, s)]["dens"][metric],
+                        scen_idx,
+                    )
+                    - _ratio_from_boot(
+                        eval_cache[(base_arm, s)]["nums"][metric],
+                        eval_cache[(base_arm, s)]["dens"][metric],
+                        scen_idx,
+                    )
+                    for s in seed_arr
+                ],
+                axis=0,
+            )
+            scen_mean = per_seed_boots.mean(axis=0)
+            b_rows = np.arange(num_bootstrap)[:, None]
+            hier_samples = per_seed_boots[seed_boot_idx, b_rows].mean(axis=1)
+            per_seed_pt = [
+                eval_cache[(cand_arm, s)]["scalars"][metric]["rate"]
+                - eval_cache[(base_arm, s)]["scalars"][metric]["rate"]
+                for s in seed_arr
+            ]
+            seed_std = float(np.std(per_seed_pt, ddof=1)) if k_seeds > 1 else 0.0
+            hierarchical_contrasts.append(
+                {
+                    "contrast_name": label,
+                    "metric": metric,
+                    "point_estimate": float(np.mean(per_seed_pt)),
+                    "between_seed_std": seed_std,
+                    "between_seed_se": float(seed_std / np.sqrt(k_seeds)) if k_seeds > 1 else 0.0,
+                    "scenario_ci95": [
+                        float(np.percentile(scen_mean, 2.5)),
+                        float(np.percentile(scen_mean, 97.5)),
+                    ],
+                    "hierarchical_ci95": [
+                        float(np.percentile(hier_samples, 2.5)),
+                        float(np.percentile(hier_samples, 97.5)),
+                    ],
+                    "per_seed": {
+                        str(s): float(v) for s, v in zip(seed_arr, per_seed_pt, strict=True)
+                    },
+                }
+            )
+
+    return {
+        **base,
+        "arm_variance_decomposition": arm_variance_decomp,
+        "hierarchical_contrasts": hierarchical_contrasts,
+        "statistical_limitations": {
+            "num_training_seeds": k_seeds,
+            "num_scenarios": len(group_ids),
+            "repeated_test_set_non_independence": (
+                "Repeated evaluations across seeds share the exact same fixed scenario test "
+                "split and must not be treated as K * N independent observations."
+            ),
+            "small_k_hierarchical_caveat": (
+                f"With K={k_seeds} training seeds, hierarchical seed resampling draws from "
+                f"{k_seeds ** k_seeds} ordered seed tuples; interpret hierarchical CIs alongside "
+                "raw per-seed outcomes and between-seed spread."
+            ),
+        },
+    }

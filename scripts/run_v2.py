@@ -56,6 +56,12 @@ from verirl.data.tool_use_v2 import (
 )
 from verirl.diagnostics import analyze_rollouts, write_report
 from verirl.rollout.sampler import RolloutSamplerConfig, sample_group_rollouts
+from verirl.run_fingerprint import (
+    build_complete_grpo_fingerprint_payload,
+    compute_checkpoint_digest,
+    compute_full_config_fingerprint,
+    verify_completed_run_artifacts,
+)
 from verirl.schema import dump_rollouts, load_rollouts
 from verirl.verifiers.base import TaskExample, load_task_examples
 from verirl.verifiers.evaluation import (
@@ -819,29 +825,19 @@ def _is_run_completed(
     expected_config_fp: str,
     expected_eval_splits: Sequence[str],
     expected_sft_ckpt_digest: str | None = None,
+    require_rollouts: bool = True,
 ) -> bool:
-    mf = run_dir / "run_manifest.json"
-    if not mf.exists():
-        return False
-    try:
-        data = json.loads(mf.read_text(encoding="utf-8"))
-    except Exception:
-        return False
-    if data.get("status") != "completed":
-        return False
-    if data.get("dataset_digest") != expected_dataset_digest:
-        return False
-    if data.get("config_fingerprint") != expected_config_fp:
-        return False
-    if expected_sft_ckpt_digest is not None:
-        if data.get("sft_checkpoint_digest") != expected_sft_ckpt_digest:
-            return False
-    for sn in expected_eval_splits:
-        if not (run_dir / f"predictions_{sn}.jsonl").exists():
-            return False
-        if not (run_dir / f"predictions_{sn}_pos_swap.jsonl").exists():
-            return False
-    return True
+    return verify_completed_run_artifacts(
+        run_dir,
+        expected_dataset_digest=expected_dataset_digest,
+        expected_config_fp=expected_config_fp,
+        expected_eval_splits=expected_eval_splits,
+        expected_sft_ckpt_digest=expected_sft_ckpt_digest,
+        require_pos_swap=True,
+        require_rollouts=require_rollouts,
+        require_trajectory=False,
+        require_checkpoint=True,
+    )
 
 
 def _run_sft_for_seed(
@@ -862,22 +858,33 @@ def _run_sft_for_seed(
     run_dir = seed_root / "SFT"
     sft_cfg_dict = {
         "algorithm": "sft",
+        "algorithm_impl_version": "verirl_sft_v2.1.0",
         "model_name": model_name,
+        "model_revision": env_info.get("model_revision", "unknown"),
+        "dataset_digest": data_digest,
         "seed": seed,
         "max_steps": sft_max_steps,
         "batch_size": 2,
         "grad_accum_steps": 4,
         "learning_rate": 1.5e-4,
+        "weight_decay": 0.0,
+        "lr_scheduler": "cosine",
+        "warmup_ratio": 0.1,
+        "max_grad_norm": 1.0,
         "max_seq_len": 512,
+        "bf16": device.type == "cuda",
         "lora_r": 16,
         "lora_alpha": 32,
+        "lora_dropout": 0.0,
+        "lora_targets": list(DEFAULT_LORA_TARGETS),
     }
-    sft_cfg_fp = _config_fingerprint(sft_cfg_dict)
+    sft_cfg_fp = compute_full_config_fingerprint(sft_cfg_dict)
     if not force and _is_run_completed(
         run_dir,
         expected_dataset_digest=data_digest,
         expected_config_fp=sft_cfg_fp,
         expected_eval_splits=list(eval_splits.keys()),
+        require_rollouts=False,
     ):
         print(f"[RESUME] Skipping verified SFT (phase={phase}, seed={seed}) -> {run_dir}")
         return json.loads((run_dir / "run_manifest.json").read_text(encoding="utf-8"))
@@ -1127,42 +1134,7 @@ def _run_grpo_arm_for_seed(
 ) -> dict[str, Any]:
     run_dir = seed_root / f"arm_{arm}"
     spec = ARM_SPECS[arm]
-    sft_ckpt_digest = _checkpoint_digest(sft_ckpt_dir)
-    arm_cfg_fp = _config_fingerprint(
-        {
-            "arm": arm,
-            "spec": spec,
-            "model_name": model_name,
-            "seed": seed,
-            "prompt_ids": schedule_meta["prompt_ids"],
-        }
-    )
-    if not force and _is_run_completed(
-        run_dir,
-        expected_dataset_digest=data_digest,
-        expected_config_fp=arm_cfg_fp,
-        expected_eval_splits=list(eval_splits.keys()),
-        expected_sft_ckpt_digest=sft_ckpt_digest,
-    ):
-        print(f"[RESUME] Skipping verified Arm {arm} (phase={phase}, seed={seed}) -> {run_dir}")
-        return json.loads((run_dir / "run_manifest.json").read_text(encoding="utf-8"))
-
-    run_id = f"v2_{phase}_seed{seed}_arm_{arm}"
-    print(f"\n>>> [{run_id}] Starting {spec['label']} -> {run_dir}")
-    run_dir.mkdir(parents=True, exist_ok=True)
-    started_at = _utc_now()
-    _reset_cuda()
-    _set_seed(seed)
-
-    verifier = ToolUseVerifier(
-        recipe=spec["recipe"],
-        format_weight=spec["format_weight"],
-        false_call_penalty=spec["false_call_penalty"],
-        over_clarify_reward=spec["over_clarify_reward"],
-        strict_verifier=spec["strict_verifier"],
-    )
-    evaluator = ToolUseHeldoutEvaluator()
-
+    sft_ckpt_digest = compute_checkpoint_digest(sft_ckpt_dir)
     grpo_cfg = GRPOConfig(
         num_steps=12,
         prompts_per_step=2,
@@ -1200,6 +1172,90 @@ def _run_grpo_arm_for_seed(
         output_dir=str(run_dir),
         save_checkpoint=True,
     )
+    arm_fp_payload = build_complete_grpo_fingerprint_payload(
+        arm=arm,
+        spec=spec,
+        train_params={
+            "num_steps": grpo_cfg.num_steps,
+            "prompts_per_step": grpo_cfg.prompts_per_step,
+            "num_generations": grpo_cfg.num_generations,
+            "generation_batch_size": grpo_cfg.generation_batch_size,
+            "train_micro_batch_size": grpo_cfg.train_micro_batch_size,
+            "inner_updates": grpo_cfg.inner_updates,
+            "learning_rate": grpo_cfg.learning_rate,
+            "weight_decay": grpo_cfg.weight_decay,
+            "max_grad_norm": grpo_cfg.max_grad_norm,
+            "lr_scheduler": grpo_cfg.lr_scheduler,
+            "warmup_ratio": grpo_cfg.warmup_ratio,
+            "warmup_steps": grpo_cfg.warmup_steps,
+            "clip_eps": grpo_cfg.clip_eps,
+            "clip_eps_high": grpo_cfg.clip_eps_high,
+            "kl_coef": grpo_cfg.kl_coef,
+            "kl_estimator": grpo_cfg.kl_estimator,
+            "clamp_log_ratio": grpo_cfg.clamp_log_ratio,
+            "std_norm": grpo_cfg.std_norm,
+            "length_norm": grpo_cfg.length_norm,
+            "zero_var_filter": grpo_cfg.zero_var_filter,
+            "advantage_eps": grpo_cfg.advantage_eps,
+            "advantage_clip": grpo_cfg.advantage_clip,
+            "task_success_threshold": grpo_cfg.task_success_threshold,
+            "correctness_aware": grpo_cfg.correctness_aware,
+            "aux_gate_all_wrong": grpo_cfg.aux_gate_all_wrong,
+            "aux_gate_partial": grpo_cfg.aux_gate_partial,
+            "aux_gate_all_correct": grpo_cfg.aux_gate_all_correct,
+            "aux_advantage_weight": grpo_cfg.aux_advantage_weight,
+            "max_new_tokens": grpo_cfg.max_new_tokens,
+            "max_prompt_tokens": grpo_cfg.max_prompt_tokens,
+            "do_sample": grpo_cfg.do_sample,
+            "temperature": grpo_cfg.temperature,
+            "top_p": grpo_cfg.top_p,
+            "top_k": grpo_cfg.top_k,
+            "repetition_penalty": grpo_cfg.repetition_penalty,
+            "chunk_size": grpo_cfg.chunk_size,
+            "bf16": grpo_cfg.bf16,
+            "shuffle": grpo_cfg.shuffle,
+        },
+        model_name=model_name,
+        model_revision=str(env_info.get("model_revision", "unknown")),
+        dataset_digest=data_digest,
+        sft_checkpoint_digest=sft_ckpt_digest,
+        lora_config={
+            "r": 16,
+            "alpha": 32,
+            "dropout": 0.0,
+            "targets": list(DEFAULT_LORA_TARGETS),
+        },
+        seeds={"data_seed": 42, "seed": seed},
+        prompt_ids=schedule_meta["prompt_ids"],
+        determinism_config={"enabled": False, "precision": "bf16" if grpo_cfg.bf16 else "fp32"},
+        algorithm_impl_version="verirl_grpo_v2.1.0",
+    )
+    arm_cfg_fp = compute_full_config_fingerprint(arm_fp_payload)
+    if not force and _is_run_completed(
+        run_dir,
+        expected_dataset_digest=data_digest,
+        expected_config_fp=arm_cfg_fp,
+        expected_eval_splits=list(eval_splits.keys()),
+        expected_sft_ckpt_digest=sft_ckpt_digest,
+    ):
+        print(f"[RESUME] Skipping verified Arm {arm} (phase={phase}, seed={seed}) -> {run_dir}")
+        return json.loads((run_dir / "run_manifest.json").read_text(encoding="utf-8"))
+
+    run_id = f"v2_{phase}_seed{seed}_arm_{arm}"
+    print(f"\n>>> [{run_id}] Starting {spec['label']} -> {run_dir}")
+    run_dir.mkdir(parents=True, exist_ok=True)
+    started_at = _utc_now()
+    _reset_cuda()
+    _set_seed(seed)
+
+    verifier = ToolUseVerifier(
+        recipe=spec["recipe"],
+        format_weight=spec["format_weight"],
+        false_call_penalty=spec["false_call_penalty"],
+        over_clarify_reward=spec["over_clarify_reward"],
+        strict_verifier=spec["strict_verifier"],
+    )
+    evaluator = ToolUseHeldoutEvaluator()
 
     dev_trajectory: list[dict[str, Any]] = []
 

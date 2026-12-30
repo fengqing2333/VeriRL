@@ -87,6 +87,17 @@ _OFFLINE_RECOMPUTE_EXPORTS = frozenset(
     }
 )
 
+_GRADIENT_AUDIT_EXPORTS = frozenset(
+    {
+        "ArmGradientMeasurement",
+        "RegimeSpec",
+        "default_def_advantage_configs",
+        "default_v2_1_gradient_regimes",
+        "measure_single_step_gradients",
+        "run_toy_gradient_regime_suite",
+    }
+)
+
 __all__ = [
     "AdvantageConfig",
     "CachedPromptCandidates",
@@ -210,6 +221,8 @@ def __getattr__(name: str) -> Any:
         module_name = "verirl.algorithms.grpo"
     elif name in _OFFLINE_RECOMPUTE_EXPORTS:
         module_name = "verirl.algorithms.offline_recompute"
+    elif name in _GRADIENT_AUDIT_EXPORTS:
+        module_name = "verirl.algorithms.gradient_audit"
     else:
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
