@@ -529,7 +529,8 @@ def run_sft_job(
         )
         model = get_peft_model(base_model, lora_cfg)
 
-    model.gradient_checkpointing_enable()
+    model.enable_input_require_grads()
+    model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
     sft_cfg = SFTConfig(
         learning_rate=learning_rate,
         num_epochs=num_epochs,
@@ -1096,7 +1097,8 @@ def run_grpo_job(
     tokenizer = _load_tokenizer(model_name)
     base_model = _load_base_model(model_name, bf16=bf16)
     peft_model, ref_mgr = setup_dual_adapter_policy(base_model, str(sft_checkpoint_dir))
-    peft_model.gradient_checkpointing_enable()
+    peft_model.enable_input_require_grads()
+    peft_model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
 
     verifier = ToolUseV3Verifier(recipe="R1", strict_verifier=True)
     evaluator = ToolUseV3HeldoutEvaluator()
