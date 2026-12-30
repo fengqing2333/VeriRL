@@ -85,6 +85,23 @@ DEFAULT_LORA_TARGETS: tuple[str, ...] = (
     "up_proj",
     "down_proj",
 )
+EXPECTED_V3_2_DIGESTS: dict[str, str] = {
+    "train": "4991e958227125d17517b138f23ac607423a999e4d079a3e84babd7a6ebb069e",
+    "heldout_test": "15a09d43132c48daf445e4901a912e3bbbd933d0f5b95a1500e00955143715e4",
+    "heldout_refusal": "a94947c631ec8c02cb5681579c264430cd88e0baa8e920963b32588010f588f2",
+}
+EXPECTED_V3_2_COUNTS: dict[str, int] = {
+    "train": 1020,
+    "heldout_test": 480,
+    "heldout_refusal": 60,
+}
+EXPECTED_BFCL_SHA256: dict[str, str] = {
+    "BFCL_v3_simple.json": "fbc37b2ad252bf9af985582e0e07b456173fe627d957491472ea9cef5fb83158",
+    "BFCL_v3_simple_answers.json": (
+        "2911a2bc00df82c4f999ffa64fedb0164cb88e96212ffa5972087eb91fd496ee"
+    ),
+    "BFCL_v3_irrelevance.json": "975f51c51f688649fd190078efd87081241e0a326f9114a2ea3c1ca2440d8690",
+}
 JOBS_LEDGER_PATH = Path(".local/v3/JOBS.jsonl")
 
 
@@ -355,23 +372,29 @@ def _is_completed_run(
     expected_fp: str,
     *,
     split_prefix: str = "dev",
-    expected_pair_count: int | None = None,
-    expected_refusal_count: int | None = None,
+    expected_pair_ids: set[str] | None = None,
+    expected_refusal_ids: set[str] | None = None,
     require_checkpoint: bool = True,
+    forbid_overwrite_on_mismatch: bool = False,
 ) -> bool:
     manifest_p = run_dir / "run_manifest.json"
     metrics_p = run_dir / f"eval_{split_prefix}_metrics.json"
     preds_p = run_dir / f"eval_{split_prefix}_preds.jsonl"
     ref_preds_p = run_dir / f"eval_{split_prefix}_refusal_preds.jsonl"
-    if not (
-        manifest_p.exists() and metrics_p.exists() and preds_p.exists() and ref_preds_p.exists()
-    ):
+    if not manifest_p.exists():
         return False
     try:
         m = json.loads(manifest_p.read_text(encoding="utf-8"))
         if m.get("status") != "completed":
             return False
         if m.get("config_fingerprint") != expected_fp:
+            if forbid_overwrite_on_mismatch:
+                raise RuntimeError(
+                    f"Refusing to overwrite completed formal run {run_dir} with mismatched "
+                    f"fingerprint (recorded={m.get('config_fingerprint')}, expected={expected_fp})."
+                )
+            return False
+        if not (metrics_p.exists() and preds_p.exists() and ref_preds_p.exists()):
             return False
         if require_checkpoint:
             ckpt_dir = run_dir / "checkpoint"
@@ -380,17 +403,35 @@ def _is_completed_run(
             rec_digest = m.get("checkpoint_digest")
             if not rec_digest or compute_checkpoint_digest(ckpt_dir) != rec_digest:
                 return False
-        pair_lines = [ln for ln in preds_p.read_text(encoding="utf-8").splitlines() if ln.strip()]
-        ref_lines = [
-            ln for ln in ref_preds_p.read_text(encoding="utf-8").splitlines() if ln.strip()
+        met = json.loads(metrics_p.read_text(encoding="utf-8"))
+        for mk in (
+            "paired_strict_pass_family_weighted",
+            "overall_strict_success_rate",
+            "missing_arg_false_call_rate",
+            "over_clarification_rate",
+        ):
+            val = float(met[mk])
+            if not (val == val and abs(val) <= 1.0 + 1e-9):
+                return False
+        pair_rows = [
+            json.loads(ln) for ln in preds_p.read_text(encoding="utf-8").splitlines() if ln.strip()
         ]
-        if not pair_lines or not ref_lines:
+        ref_rows = [
+            json.loads(ln)
+            for ln in ref_preds_p.read_text(encoding="utf-8").splitlines()
+            if ln.strip()
+        ]
+        pair_ids = {str(r["prompt_id"]) for r in pair_rows}
+        ref_ids = {str(r["prompt_id"]) for r in ref_rows}
+        if len(pair_ids) != len(pair_rows) or len(ref_ids) != len(ref_rows):
             return False
-        if expected_pair_count is not None and len(pair_lines) != expected_pair_count:
+        if expected_pair_ids is not None and pair_ids != expected_pair_ids:
             return False
-        if expected_refusal_count is not None and len(ref_lines) != expected_refusal_count:
+        if expected_refusal_ids is not None and ref_ids != expected_refusal_ids:
             return False
         return True
+    except RuntimeError:
+        raise
     except Exception:
         return False
 
@@ -460,6 +501,8 @@ def run_sft_job(
     grad_accum_steps: int = 2,
     init_checkpoint_dir: Path | None = None,
     split_prefix: str = "dev",
+    protocol_sha256: str | None = None,
+    forbid_overwrite: bool = False,
     bf16: bool = True,
 ) -> dict[str, Any]:
     data_digest = compute_split_digest(train_tasks)
@@ -491,14 +534,17 @@ def run_sft_job(
         "bf16": bf16,
         "deterministic_mode": True,
     }
+    if protocol_sha256 is not None:
+        fp_payload["protocol_sha256"] = protocol_sha256
     fp = compute_full_config_fingerprint(fp_payload)
     if _is_completed_run(
         run_dir,
         fp,
         split_prefix=split_prefix,
-        expected_pair_count=len(eval_tasks),
-        expected_refusal_count=len(eval_refusal_tasks),
+        expected_pair_ids={t.prompt_id for t in eval_tasks},
+        expected_refusal_ids={t.prompt_id for t in eval_refusal_tasks},
         require_checkpoint=True,
+        forbid_overwrite_on_mismatch=forbid_overwrite,
     ):
         print(f"[SKIP] {run_id} already verified (fp={fp[:12]})")
         metrics_file = run_dir / f"eval_{split_prefix}_metrics.json"
@@ -1025,6 +1071,8 @@ def run_grpo_job(
     aux_loss_weight: float = 0.0,
     action_margin: float = 2.0,
     split_prefix: str = "dev",
+    protocol_sha256: str | None = None,
+    forbid_overwrite: bool = False,
     bf16: bool = True,
 ) -> dict[str, Any]:
     sft_digest = compute_checkpoint_digest(sft_checkpoint_dir)
@@ -1076,14 +1124,17 @@ def run_grpo_job(
         "bf16": bf16,
         "deterministic_mode": True,
     }
+    if protocol_sha256 is not None:
+        fp_payload["protocol_sha256"] = protocol_sha256
     fp = compute_full_config_fingerprint(fp_payload)
     if _is_completed_run(
         run_dir,
         fp,
         split_prefix=split_prefix,
-        expected_pair_count=len(eval_tasks),
-        expected_refusal_count=len(eval_refusal_tasks),
+        expected_pair_ids={t.prompt_id for t in eval_tasks},
+        expected_refusal_ids={t.prompt_id for t in eval_refusal_tasks},
         require_checkpoint=True,
+        forbid_overwrite_on_mismatch=forbid_overwrite,
     ):
         print(f"[SKIP] {run_id} already verified (fp={fp[:12]})")
         metrics_file = run_dir / f"eval_{split_prefix}_metrics.json"
@@ -1762,19 +1813,35 @@ def main() -> int:
         return 0
 
     if args.suite == "v3_2_formal":
-        # Strictly requires docs/V3_PROTOCOL.md to exist before unsealing heldout_test!
+        # Strictly verify frozen protocol, locked model, and registered dataset digests/counts!
         proto_p = Path("docs/V3_PROTOCOL.md")
         if not proto_p.exists():
             raise FileNotFoundError(
                 "docs/V3_PROTOCOL.md must be written and frozen before running --suite v3_2_formal!"
             )
+        if args.model != DEFAULT_MODEL:
+            raise ValueError(
+                f"v3_2_formal is locked to {DEFAULT_MODEL!r}; got {args.model!r}."
+            )
+        proto_sha = hashlib.sha256(proto_p.read_bytes()).hexdigest()
         formal_splits = _load_frozen_v3_splits(data_dir, allow_heldout=True)
+        for sp_name, exp_dig in EXPECTED_V3_2_DIGESTS.items():
+            got_cnt = len(formal_splits[sp_name])
+            exp_cnt = EXPECTED_V3_2_COUNTS[sp_name]
+            if got_cnt != exp_cnt:
+                raise RuntimeError(f"Split {sp_name!r} count mismatch: {got_cnt} != {exp_cnt}")
+            got_dig = compute_split_digest(formal_splits[sp_name])
+            if got_dig != exp_dig:
+                raise RuntimeError(
+                    f"Split {sp_name!r} digest mismatch: {got_dig} != {exp_dig}"
+                )
+
         formal_dir = runs_root / "v3_2" / "formal"
         sft_seeds = (107, 211, 307)
         roll_seeds = (401, 503, 607)
 
         summary_rows: dict[str, Any] = {
-            "protocol_sha256": hashlib.sha256(proto_p.read_bytes()).hexdigest(),
+            "protocol_sha256": proto_sha,
             "sft": {},
             "continued_sft": {},
             "std_grpo": {},
@@ -1795,6 +1862,8 @@ def main() -> int:
                 sft_seed=ss,
                 num_epochs=1,
                 split_prefix="heldout",
+                protocol_sha256=proto_sha,
+                forbid_overwrite=True,
             )
             summary_rows["sft"][str(ss)] = s_m["paired_strict_pass_family_weighted"]
 
@@ -1812,6 +1881,8 @@ def main() -> int:
                 learning_rate=5e-5,
                 init_checkpoint_dir=s_dir / "checkpoint",
                 split_prefix="heldout",
+                protocol_sha256=proto_sha,
+                forbid_overwrite=True,
             )
             summary_rows["continued_sft"][str(ss)] = cs_m["paired_strict_pass_family_weighted"]
 
@@ -1830,6 +1901,8 @@ def main() -> int:
                     pairing_mode="unpaired_balanced",
                     rollout_seed=rs,
                     split_prefix="heldout",
+                    protocol_sha256=proto_sha,
+                    forbid_overwrite=True,
                 )
                 summary_rows["std_grpo"][f"sft{ss}_roll{rs}"] = g_m[
                     "paired_strict_pass_family_weighted"
@@ -1852,6 +1925,8 @@ def main() -> int:
                     action_margin=10.0,
                     rollout_seed=rs,
                     split_prefix="heldout",
+                    protocol_sha256=proto_sha,
+                    forbid_overwrite=True,
                 )
                 summary_rows["active_margin"][f"sft{ss}_roll{rs}"] = m_m[
                     "paired_strict_pass_family_weighted"
@@ -1886,6 +1961,8 @@ def main() -> int:
                     batch_order_seed=bo,
                     rollout_seed=401,
                     split_prefix="heldout",
+                    protocol_sha256=proto_sha,
+                    forbid_overwrite=True,
                     **arm_kw,
                 )
                 summary_rows["schedule_sensitivity"][rid] = sm[
@@ -1897,49 +1974,104 @@ def main() -> int:
 
     if args.suite == "v3_2_bfcl":
         from verirl.data.bfcl_transfer import (
+            BFCL_ADAPTER_VERSION,
             evaluate_bfcl_transfer_predictions,
             load_frozen_bfcl_transfer_subset,
         )
 
+        if args.model != DEFAULT_MODEL:
+            raise ValueError(f"v3_2_bfcl is locked to {DEFAULT_MODEL!r}; got {args.model!r}.")
         bfcl_exs, bfcl_man = load_frozen_bfcl_transfer_subset(
             runs_root / "bfcl_frozen", num_simple=100, num_irrelevance=100
         )
+        for fname, exp_sha in EXPECTED_BFCL_SHA256.items():
+            got_sha = bfcl_man["source_file_sha256"].get(fname)
+            if got_sha != exp_sha:
+                raise RuntimeError(f"BFCL file {fname!r} SHA mismatch: {got_sha} != {exp_sha}")
+        bfcl_man_sha = hashlib.sha256(
+            json.dumps(bfcl_man, sort_keys=True, ensure_ascii=False).encode("utf-8")
+        ).hexdigest()
+        expected_bfcl_ids = {ex.item_id for ex in bfcl_exs}
+
         bfcl_out_dir = runs_root / "v3_2" / "bfcl"
         bfcl_out_dir.mkdir(parents=True, exist_ok=True)
         formal_dir = runs_root / "v3_2" / "formal"
         _enable_determinism(bf16=True)
         tokenizer = _load_tokenizer(args.model)
 
-        eval_targets: list[tuple[str, Path]] = []
+        # (tag, parent_run_dir, adapter_subdir_rel)
+        eval_targets: list[tuple[str, Path, Path]] = []
         for ss in (107, 211, 307):
-            eval_targets.append((f"sft_seed{ss}", formal_dir / f"sft_seed{ss}" / "checkpoint"))
+            eval_targets.append((f"sft_seed{ss}", formal_dir / f"sft_seed{ss}", Path("checkpoint")))
             eval_targets.append(
-                (f"continued_sft_seed{ss}", formal_dir / f"continued_sft_seed{ss}" / "checkpoint")
+                (
+                    f"continued_sft_seed{ss}",
+                    formal_dir / f"continued_sft_seed{ss}",
+                    Path("checkpoint"),
+                )
             )
             eval_targets.append(
                 (
                     f"std_grpo_sft{ss}_roll401",
-                    formal_dir / f"v3_2_std_grpo_sft{ss}_roll401" / "checkpoint" / "policy",
+                    formal_dir / f"v3_2_std_grpo_sft{ss}_roll401",
+                    Path("checkpoint") / "policy",
                 )
             )
             eval_targets.append(
                 (
                     f"active_margin_sft{ss}_roll401",
-                    formal_dir / f"v3_2_active_margin_sft{ss}_roll401" / "checkpoint" / "policy",
+                    formal_dir / f"v3_2_active_margin_sft{ss}_roll401",
+                    Path("checkpoint") / "policy",
                 )
             )
 
         all_bfcl: dict[str, Any] = {"manifest": bfcl_man, "results": {}}
-        for tag, ckpt_path in eval_targets:
+        for tag, parent_dir, adapter_rel in eval_targets:
+            parent_man_p = parent_dir / "run_manifest.json"
+            if not parent_man_p.exists():
+                raise FileNotFoundError(f"Missing parent formal manifest: {parent_man_p}")
+            parent_man = json.loads(parent_man_p.read_text(encoding="utf-8"))
+            if parent_man.get("status") != "completed":
+                raise RuntimeError(f"Parent formal run not completed: {parent_dir}")
+            parent_ckpt_root = parent_dir / "checkpoint"
+            parent_ckpt_dig = compute_checkpoint_digest(parent_ckpt_root)
+            if parent_ckpt_dig != parent_man.get("checkpoint_digest"):
+                raise RuntimeError(f"Parent checkpoint digest mismatch for {parent_dir}")
+            ckpt_path = parent_dir / adapter_rel
             if not ckpt_path.exists():
-                raise FileNotFoundError(f"Missing checkpoint for BFCL eval: {ckpt_path}")
+                raise FileNotFoundError(f"Missing adapter path for BFCL eval: {ckpt_path}")
+            adapter_dig = compute_checkpoint_digest(ckpt_path)
+
+            bfcl_fp = compute_full_config_fingerprint(
+                {
+                    "tag": tag,
+                    "model_name": args.model,
+                    "parent_config_fingerprint": parent_man.get("config_fingerprint"),
+                    "parent_checkpoint_digest": parent_ckpt_dig,
+                    "adapter_digest": adapter_dig,
+                    "bfcl_manifest_sha256": bfcl_man_sha,
+                    "adapter_version": BFCL_ADAPTER_VERSION,
+                    "max_prompt_tokens": 768,
+                    "max_new_tokens": 160,
+                    "do_sample": False,
+                }
+            )
             res_file = bfcl_out_dir / f"bfcl_{tag}.json"
             preds_file = bfcl_out_dir / f"bfcl_{tag}_preds.jsonl"
-            ckpt_dig = compute_checkpoint_digest(ckpt_path)
             if res_file.exists() and preds_file.exists():
                 prev = json.loads(res_file.read_text(encoding="utf-8"))
-                if prev.get("checkpoint_digest") == ckpt_dig:
-                    print(f"[SKIP] bfcl_{tag} already verified")
+                p_rows = [
+                    json.loads(ln)
+                    for ln in preds_file.read_text(encoding="utf-8").splitlines()
+                    if ln.strip()
+                ]
+                p_ids = {str(r["item_id"]) for r in p_rows}
+                if (
+                    prev.get("bfcl_config_fingerprint") == bfcl_fp
+                    and len(p_ids) == len(p_rows)
+                    and p_ids == expected_bfcl_ids
+                ):
+                    print(f"[SKIP] bfcl_{tag} already verified (fp={bfcl_fp[:12]})")
                     all_bfcl["results"][tag] = prev["summary"]
                     continue
 
@@ -2009,8 +2141,13 @@ def main() -> int:
             peak_vram = float(torch.cuda.max_memory_allocated() / MIB)
             payload = {
                 "tag": tag,
+                "bfcl_config_fingerprint": bfcl_fp,
+                "parent_run_dir": str(parent_dir),
+                "parent_checkpoint_digest": parent_ckpt_dig,
                 "checkpoint_path": str(ckpt_path),
-                "checkpoint_digest": ckpt_dig,
+                "adapter_digest": adapter_dig,
+                "bfcl_manifest_sha256": bfcl_man_sha,
+                "adapter_version": BFCL_ADAPTER_VERSION,
                 "wall_sec": round(wall_sec, 3),
                 "peak_vram_mib": round(peak_vram, 2),
                 "summary": {
@@ -2032,9 +2169,10 @@ def main() -> int:
                     "gpu_seconds": round(wall_sec, 3),
                     "peak_vram_mib": round(peak_vram, 2),
                     "artifact_bytes": res_file.stat().st_size + preds_file.stat().st_size,
-                    "config_fingerprint": ckpt_dig,
+                    "config_fingerprint": bfcl_fp,
                     "headline": {
                         "simple_exact": scored["simple"]["exact_call_rate"],
+                        "simple_semantic": scored["simple"]["semantic_exact_call_rate"],
                         "irr_refuse": scored["irrelevance"]["explicit_refuse_rate"],
                         "irr_fc": scored["irrelevance"]["false_call_rate"],
                     },

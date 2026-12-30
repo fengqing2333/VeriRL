@@ -320,7 +320,7 @@ def hierarchical_family_paired_bootstrap(
     arm_b_seed_scores: Sequence[Mapping[str, float]],
     scenario_families: Mapping[str, str],
     *,
-    num_boot: int = 2000,
+    num_boot: int = 4000,
     seed: int = 202603,
 ) -> dict[str, Any]:
     """Two-stage hierarchical paired bootstrap: resample seeds x scenarios within family."""

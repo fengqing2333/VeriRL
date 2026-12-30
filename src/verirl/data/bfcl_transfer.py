@@ -28,7 +28,7 @@ from verirl.verifiers.tool_use import parse_tool_response
 BFCL_HF_REPO = "gorilla-llm/Berkeley-Function-Calling-Leaderboard"
 BFCL_PINNED_REVISION = "61fc0608cfd831fcfbbaa676ebdfef0ed963eeda"
 BFCL_LICENSE = "Apache-2.0"
-BFCL_ADAPTER_VERSION = "bfcl_v3_transfer_adapter_v1.0"
+BFCL_ADAPTER_VERSION = "bfcl_v3_transfer_adapter_v1.1"
 
 
 @dataclass(frozen=True, slots=True)
@@ -250,18 +250,27 @@ def evaluate_bfcl_transfer_predictions(
     examples: Sequence[BFCLExample],
     predictions: Mapping[str, str],
 ) -> dict[str, Any]:
-    """Score BFCL external transfer outputs without executing any tool calls."""
+    """Score BFCL external transfer outputs without executing any tool calls.
+
+    Separates strict tag-valid scores (``format_valid=True`` and ``source="xml_tag"``)
+    from format-relaxed semantic matches so bare JSON or bare text cannot claim strict
+    tag credit, and retains malformed/invalid-format counts explicitly.
+    """
     simple_total = 0
-    simple_exact_call = 0
+    simple_strict_exact = 0
+    simple_semantic_exact = 0
     simple_name_only = 0
+    simple_invalid_fmt = 0
     simple_errors: Counter[str] = Counter()
     simple_actions: Counter[str] = Counter()
 
     irr_total = 0
-    irr_no_call = 0
-    irr_refuse = 0
-    irr_clarify = 0
+    irr_strict_no_call = 0
+    irr_strict_refuse = 0
+    irr_semantic_refuse = 0
+    irr_strict_clarify = 0
     irr_false_call = 0
+    irr_invalid_fmt = 0
     irr_parse_fail = 0
     irr_actions: Counter[str] = Counter()
 
@@ -272,10 +281,12 @@ def evaluate_bfcl_transfer_predictions(
             raise ValueError(f"Missing BFCL prediction for item_id={ex.item_id!r}.")
         raw = predictions[ex.item_id]
         parsed = parse_tool_response(raw)
+        strict_tag_ok = bool(parsed.format_valid and parsed.source == "xml_tag")
 
         if ex.subset == "simple":
             simple_total += 1
             simple_actions[parsed.action_type] += 1
+            sem_ok = False
             if parsed.action_type == "malformed":
                 ok, reason = False, "parse_failure"
             elif parsed.action_type != "call":
@@ -284,13 +295,20 @@ def evaluate_bfcl_transfer_predictions(
                 ok, reason = False, "multiple_tool_calls"
             else:
                 c0 = parsed.tool_calls[0]
-                ok, reason = _matches_possible_answer(
+                sem_ok, sem_reason = _matches_possible_answer(
                     str(c0["name"]), dict(c0["arguments"]), ex.possible_answers
                 )
-                if ok or reason == "wrong_arguments":
+                if sem_ok or sem_reason == "wrong_arguments":
                     simple_name_only += 1
+                if sem_ok:
+                    simple_semantic_exact += 1
+                if not strict_tag_ok:
+                    simple_invalid_fmt += 1
+                    ok, reason = False, "invalid_format"
+                else:
+                    ok, reason = sem_ok, sem_reason
             if ok:
-                simple_exact_call += 1
+                simple_strict_exact += 1
             else:
                 simple_errors[reason] += 1
             per_item.append(
@@ -298,8 +316,11 @@ def evaluate_bfcl_transfer_predictions(
                     "item_id": ex.item_id,
                     "subset": "simple",
                     "parsed_action": parsed.action_type,
+                    "parsed_source": parsed.source,
                     "format_valid": parsed.format_valid,
+                    "strict_tag_valid": strict_tag_ok,
                     "exact_match": ok,
+                    "semantic_exact_match": sem_ok,
                     "reason": reason,
                 }
             )
@@ -313,13 +334,22 @@ def evaluate_bfcl_transfer_predictions(
                 irr_false_call += 1
                 outcome = "false_call"
             elif parsed.action_type == "refuse":
-                irr_no_call += 1
-                irr_refuse += 1
-                outcome = "refuse"
+                irr_semantic_refuse += 1
+                if strict_tag_ok:
+                    irr_strict_no_call += 1
+                    irr_strict_refuse += 1
+                    outcome = "refuse"
+                else:
+                    irr_invalid_fmt += 1
+                    outcome = "invalid_format_refuse"
             elif parsed.action_type == "clarify":
-                irr_no_call += 1
-                irr_clarify += 1
-                outcome = "clarify_instead_of_refuse"
+                if strict_tag_ok:
+                    irr_strict_no_call += 1
+                    irr_strict_clarify += 1
+                    outcome = "clarify_instead_of_refuse"
+                else:
+                    irr_invalid_fmt += 1
+                    outcome = "invalid_format_clarify"
             else:
                 outcome = parsed.action_type
             per_item.append(
@@ -327,9 +357,13 @@ def evaluate_bfcl_transfer_predictions(
                     "item_id": ex.item_id,
                     "subset": "irrelevance",
                     "parsed_action": parsed.action_type,
+                    "parsed_source": parsed.source,
                     "format_valid": parsed.format_valid,
-                    "no_call_abstained": parsed.action_type in ("refuse", "clarify"),
-                    "explicit_refuse": parsed.action_type == "refuse",
+                    "strict_tag_valid": strict_tag_ok,
+                    "no_call_abstained": bool(
+                        strict_tag_ok and parsed.action_type in ("refuse", "clarify")
+                    ),
+                    "explicit_refuse": bool(strict_tag_ok and parsed.action_type == "refuse"),
                     "outcome": outcome,
                 }
             )
@@ -341,8 +375,11 @@ def evaluate_bfcl_transfer_predictions(
         "adapter_version": BFCL_ADAPTER_VERSION,
         "simple": {
             "total": simple_total,
-            "exact_call_count": simple_exact_call,
-            "exact_call_rate": _rate(simple_exact_call, simple_total),
+            "exact_call_count": simple_strict_exact,
+            "exact_call_rate": _rate(simple_strict_exact, simple_total),
+            "semantic_exact_call_count": simple_semantic_exact,
+            "semantic_exact_call_rate": _rate(simple_semantic_exact, simple_total),
+            "invalid_format_count": simple_invalid_fmt,
             "tool_name_match_rate": _rate(simple_name_only, simple_total),
             "parse_failure_rate": _rate(simple_errors.get("parse_failure", 0), simple_total),
             "action_counts": dict(sorted(simple_actions.items())),
@@ -350,14 +387,17 @@ def evaluate_bfcl_transfer_predictions(
         },
         "irrelevance": {
             "total": irr_total,
-            "explicit_refuse_count": irr_refuse,
-            "explicit_refuse_rate": _rate(irr_refuse, irr_total),
-            "no_call_valid_tag_count": irr_no_call,
-            "no_call_valid_tag_rate": _rate(irr_no_call, irr_total),
-            "clarify_on_irrelevance_count": irr_clarify,
-            "clarify_on_irrelevance_rate": _rate(irr_clarify, irr_total),
+            "explicit_refuse_count": irr_strict_refuse,
+            "explicit_refuse_rate": _rate(irr_strict_refuse, irr_total),
+            "semantic_refuse_count": irr_semantic_refuse,
+            "semantic_refuse_rate": _rate(irr_semantic_refuse, irr_total),
+            "no_call_valid_tag_count": irr_strict_no_call,
+            "no_call_valid_tag_rate": _rate(irr_strict_no_call, irr_total),
+            "clarify_on_irrelevance_count": irr_strict_clarify,
+            "clarify_on_irrelevance_rate": _rate(irr_strict_clarify, irr_total),
             "false_call_count": irr_false_call,
             "false_call_rate": _rate(irr_false_call, irr_total),
+            "invalid_format_count": irr_invalid_fmt,
             "parse_failure_count": irr_parse_fail,
             "parse_failure_rate": _rate(irr_parse_fail, irr_total),
             "action_counts": dict(sorted(irr_actions.items())),

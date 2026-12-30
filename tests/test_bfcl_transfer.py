@@ -95,3 +95,17 @@ def test_bfcl_adapter_and_scorer_roundtrip(tmp_path: Path) -> None:
     assert res["irrelevance"]["explicit_refuse_rate"] == 0.5
     assert res["irrelevance"]["clarify_on_irrelevance_rate"] == 0.5
     assert res["irrelevance"]["false_call_rate"] == 0.0
+
+    # Bare JSON & untagged "I cannot." MUST NOT receive strict tag credit (v1.1 fix)
+    bad_fmt_preds = {
+        "simple_0": '{"name": "calculate_triangle_area", "arguments": {"base": 10, "height": 5}}',
+        "irrelevance_0": "I cannot.",
+        "irrelevance_1": "Could you clarify?",
+    }
+    res_bad = evaluate_bfcl_transfer_predictions(examples, bad_fmt_preds)
+    assert res_bad["simple"]["exact_call_rate"] == 0.0
+    assert res_bad["simple"]["semantic_exact_call_rate"] == 1.0
+    assert res_bad["simple"]["invalid_format_count"] == 1
+    assert res_bad["irrelevance"]["explicit_refuse_rate"] == 0.0
+    assert res_bad["irrelevance"]["no_call_valid_tag_rate"] == 0.0
+    assert res_bad["irrelevance"]["invalid_format_count"] == 2
