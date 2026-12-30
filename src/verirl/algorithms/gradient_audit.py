@@ -178,11 +178,14 @@ def _flatten_params(params: Sequence[nn.Parameter]) -> torch.Tensor:
 
 
 def _cosine_sim(a: torch.Tensor, b: torch.Tensor) -> float | None:
-    na = float(torch.linalg.vector_norm(a).item())
-    nb = float(torch.linalg.vector_norm(b).item())
+    a64 = a.to(dtype=torch.float64)
+    b64 = b.to(dtype=torch.float64)
+    na = float(torch.linalg.vector_norm(a64).item())
+    nb = float(torch.linalg.vector_norm(b64).item())
     if na == 0.0 or nb == 0.0:
         return None
-    return float(torch.dot(a, b).item() / (na * nb))
+    val = float(torch.dot(a64, b64).item() / (na * nb))
+    return max(-1.0, min(1.0, val))
 
 
 @dataclass(frozen=True, slots=True)

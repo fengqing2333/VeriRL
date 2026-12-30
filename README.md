@@ -1,6 +1,6 @@
 # VeriRL
 
-**Current release** `v2.0.0` · [v2.0 Multi-Seed Report](docs/EXPERIMENTS_V2.md) · [v2.0 Research Plan (中文)](docs/ROADMAP_V2.md) · [v1.0 Historical Report](docs/EXPERIMENTS.md)
+**Current release** `v2.1.0` · [v2.1 Rigor & Causal Report](docs/EXPERIMENTS_V2_1.md) · [v2.1 Roadmap (中文)](docs/ROADMAP_V2_1.md) · [v2.0 Historical Report](docs/EXPERIMENTS_V2.md) · [v1.0 Historical Report](docs/EXPERIMENTS.md)
 
 **Framework-agnostic RLVR Reward Hacking Diagnostics, Pluggable Verifier/Evaluator Auditing, and Transparent Single-GPU PyTorch Post-Training.**
 
@@ -118,7 +118,16 @@ verirl_cb.on_rollout_batch(
 
 ---
 
-## Real RTX 4070 (12 GB) Multi-Seed v2.0 Highlights
+## Real RTX 4070 (12 GB) v2.1.0 Determinism, Causal Attribution & Gradient Audit Highlights
+
+`v2.1.0` hardens VeriRL's scientific rigor across **53 deterministic & process-isolated RTX 4070 runs** (`184.4 min`, peak `5,326.3 MiB` VRAM, zero OOM) plus exact-token parameter-gradient audits and a zero-shared-code pure-CPU statistical verifier (`scripts/audit_v2_independent.py`). See **[docs/EXPERIMENTS_V2_1.md](docs/EXPERIMENTS_V2_1.md)** for full tables:
+
+- **Determinism (`v2.1.1`)**: In default CUDA mode, **4/4 identical repeats (`A/A`, `E/E`) diverged at step 0–1 (`grads_pre_clip`, `5.96e-8` jitter)**, causing up to `12.50 pp` OOD Correct Call swings. **Deterministic Research Mode** (`CUBLAS_WORKSPACE_CONFIG=:4096:8`, `torch.use_deterministic_algorithms(True, warn_only=False)`, `math` SDPA, `allow_tf32=False`, isolated rollout RNG) achieves **100.00% bit-exact reproducibility (`L2=0.0`, `392/392` tensors, `120/120` predictions)** at `+15.7%` train time / `+1.8%` VRAM. Under deterministic mode, `E vs F` diverges at the exact first all-wrong gating step (`step 4 / 4 / 10`) with minimal net OOD impact (`0.0 / 0.0 / -0.8 pp`), showing V2.0's `+50 pp` `seed=17` gap was an artifact of default CUDA non-determinism.
+- **Decoupled-Seed Causal Attribution (`v2.1.2`)**: In the deterministic **3×3×2 (`sft_seed × rollout_seed × {A, D}`) factorial study** plus orthogonal **Input Order** vs. **Prompt Set** ablations (`33` runs), bidirectional policy collapse is **not** uniquely determined by SFT initialization (`sft_seed=29` beats SFT at `76.7%` under `rollout_seed=303`, while balanced `sft_seed=53` collapses to `fc=63.9%` under `rollout_seed=202`; permuting ONLY the order of the exact same 24 prompts swings OOD strict success by `22.5 pp`). Across 9 decoupled cells, mean `D - A` shrinks to `+1.39 pp` OOD strict (`68.4% vs 67.0%`, both below SFT's `71.4%`).
+- **Real Parameter-Gradient Audit (`v2.1.3`)**: On exact recorded `Qwen2.5-1.5B-Instruct` token IDs, decoupling alone (`E`) shrinks all-wrong policy gradients `11.5×` (`1.178 -> 0.102`), yet **AdamW's adaptive step size keeps `E`'s parameter update at `98.2%` of `D`'s (`0.0847 vs 0.0862`)**; hard gating (`F`) zeroes policy gradients (`0.0000`) and parameter updates at `pi == ref`, while mid-RL (`pi != ref`) KL regularization (`kl_grad=0.0136`) still produces a non-zero pull-back update (`0.0796`).
+- **Independent Audit & Reliability (`v2.1.4`–`v2.1.5`)**: `scripts/audit_v2_independent.py` (`torch=False`, zero `verirl.compare` imports, `12/12` evaluator oracle) verified V2.0 (`<=1e-12`) and all `33/33` V2.1 causal runs (`max_rate_diff=0.0`); added two-stage hierarchical bootstrap, complete config fingerprinting (`verirl.run_fingerprint`), `uv.lock` sync to `2.1.0`, and explicit V2.0 errata.
+
+## Real RTX 4070 (12 GB) Multi-Seed v2.0 Highlights (Historical)
 
 `v2.0.0` introduces a leakage-audited bilingual tri-state data protocol (`48/24/24/24` balanced scenario groups = `240/120/120/120` prompts, 5-level zero-leakage check, separate tool-position-swap stress sets), aligned on-policy sampling verification (`do_sample=True, temperature=1.0, top_p=1.0, top_k=0, repetition_penalty=1.0`, cutting RTX 4070 BF16 median logprob gap `59×` from `0.0942` to `0.0016`), and a **3-seed (`17, 29, 53`) controlled 2×2 + gating evaluation** (`3 SFT + 18 GRPO = 1,728` rollouts, `73.0 min` wall time, peak `5,194.9 MiB` VRAM), independently recomputed on pure CPU (`torch_imported=False, mismatches=0`). See **[docs/EXPERIMENTS_V2.md](docs/EXPERIMENTS_V2.md)** for full tables, 5,000-replicate scenario-group bootstrap 95% CIs, and end-to-end traces ([examples/v2_trace_sample.jsonl](examples/v2_trace_sample.jsonl)).
 

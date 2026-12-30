@@ -2,6 +2,29 @@
 
 All notable changes to `VeriRL` will be documented in this file.
 
+## [2.1.0] - 2026-12-30
+
+### Added
+- **v2.1.1 Training Non-Determinism Investigation & Deterministic Research Mode (`src/verirl/rollout/determinism.py`, `src/verirl/algorithms/grpo.py`, `src/verirl/algorithms/sft.py`, `tests/test_determinism.py`)**:
+  - Added `StepTrajectoryRecorder` and `compare_trajectories()` logging per-step & per-inner-update Python/NumPy/Torch/CUDA RNG digests, prompt/input/generated token IDs, rewards, applied advantages, old/ref/current logprobs, KL, loss, pre/post-clip grad norms, parameter/gradient/optimizer digests, and exact first-divergence localization.
+  - Added optional `DeterminismConfig` & `apply_determinism_mode()` managing `CUBLAS_WORKSPACE_CONFIG=:4096:8` pre-CUDA-init validation, `torch.use_deterministic_algorithms`, SDPA attention backend (`math`/`eager`), TF32/cuDNN switches, and isolated rollout vs. training RNG streams.
+  - Executed 20 process-isolated RTX 4070 runs (`runs/v2_1/determinism/`): 4/4 `default` repeats diverged at step 0–1 (`grads_pre_clip`, up to `12.50 pp` OOD Call swing), whereas 4/4 Deterministic Research Mode repeats achieved 100.00% bit-exact reproducibility (`L2=0.0`, `392/392` tensors, `120/120` predictions) at `+15.7%` train time / `+1.8%` VRAM; deterministic `E vs F` (seeds `17, 29, 53`) diverged strictly at the first all-wrong gating step (`step 4 / 4 / 10`) with minimal net OOD impact (`0.0 / 0.0 / -0.8 pp`).
+- **v2.1.2 Decoupled-Seed Causal Attribution (`scripts/run_v2_1.py`)**:
+  - Explicitly decoupled `data_seed`, `sft_seed` (`lora_init_seed`, `sft_shuffle_seed`), orthogonal `prompt_set_seed` vs. `order_seed`, `rollout_seed`, `optimizer_seed`, and `bootstrap_seed`.
+  - Executed 33 deterministic RTX 4070 runs (`3 SFT + 18 3×3×2 SFT×Rollout×{A,D} + 6 Order-Only + 6 Prompt-Set-Only`, `133.9 min`, peak `5,326.3 MiB` VRAM), demonstrating that `SFT × Rollout` interaction (`96.8%` of Arm A OOD strict SS), `rollout_seed`, and presentation order alone (`22.5 pp` strict swing) drive bidirectional collapse alongside SFT initialization.
+- **v2.1.3 Fixed-Rollout Mechanism & Real Parameter-Gradient Verification (`src/verirl/algorithms/gradient_audit.py`, `scripts/verify_advantage_gradients.py`, `tests/test_advantage_gradients.py`)**:
+  - Verified D/E/F across 8 controlled regimes on toy FP32 models and exact recorded `Qwen/Qwen2.5-1.5B-Instruct` token IDs (`FP64` cosine similarity), proving Standard GRPO scale invariance, AdamW first-step adaptive neutralization of `E`'s linear decay (`98.2%` of `D`'s update L2), exact zeroing of policy gradients by `F`, and residual KL regularization pull-back updates when `pi != ref`.
+- **v2.1.4 Independent Pure-CPU Audit, Hierarchical Bootstrap & Complete Config Fingerprinting (`scripts/audit_v2_independent.py`, `src/verirl/compare.py`, `src/verirl/run_fingerprint.py`, `tests/test_resume_fingerprint.py`)**:
+  - Added standalone pure-CPU `scripts/audit_v2_independent.py` (zero `torch`, zero `verirl.compare` imports, 12-case handwritten evaluator oracle) independently confirming V2.0 (`<=1e-12`, `0` W/T/L mismatches) and all 33/33 V2.1 causal runs + ANOVA SS (`max_rate_diff=0.0`).
+  - Added `compute_v2_1_extended_multiseed_stats()` in `src/verirl/compare.py` with within-seed vs. between-seed SE decomposition, two-stage hierarchical bootstrap, and small-K non-independence disclosures.
+  - Added `src/verirl/run_fingerprint.py` covering all training hyperparameters, revisions, digests, seeds, schedules, and artifact row/checksum integrity across `scripts/run_v2.py` and `scripts/run_v2_1.py` with 22-parameter regression tests.
+- **v2.1.5 V2.0 Historical Errata & Report (`docs/EXPERIMENTS_V2_1.md`, `docs/ROADMAP_V2_1.md`, `docs/EXPERIMENTS_V2.md`)**:
+  - Preserved all V2.0 historical numbers/artifacts untouched while publishing 5 explicit errata correcting Seed 29 `D -> E -> F` attribution (`38.8% -> 4.8% -> 0.0%`), Seed 17 Arm B over-calling (`call=95.8%, fc=47.2%, oc=2.1%`), coupled single-seed correlation vs. causation, 2×2 factor attribution (`C - A` / `D - B` vs `B - A` / `D - C`), and default CUDA non-determinism caveats.
+
+### Fixed
+- Synced `uv.lock` package version from stale `0.2.0` to `2.1.0` matching `pyproject.toml` and `src/verirl/__init__.py`.
+- Fixed dual-adapter checkpoint loading (`checkpoint/policy/adapter_model.safetensors`), `group_success_rate` key resolution, GRPO `checkpoint_digest` persistence in `scripts/run_v2.py`, process isolation for default vs. deterministic CUDA baselines, and FP64 cosine accumulation over 18.5M-parameter gradient vectors.
+
 ## [2.0.0] - 2026-12-30
 
 ### Added

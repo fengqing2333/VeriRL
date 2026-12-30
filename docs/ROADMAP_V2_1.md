@@ -21,33 +21,28 @@
 
 ## 2. 分阶段实施计划与验收门禁
 
-### Phase 1 — `v2.1.1` 训练非确定性排查与确定性研究模式【P0】
-- [ ] **逐 Step 训练轨迹审计工具**（`src/verirl/rollout/determinism.py` + `train_grpo` 钩子）：记录 Python/NumPy/Torch CPU/CUDA RNG 摘要、Prompt ID 与输入 token IDs、生成 token IDs、Task/Aux/Total Reward、实际 Advantage、Old/Ref/Current Logprob、KL、Loss、Grad Norm、梯度摘要、可训练参数摘要、Optimizer State 摘要，并自动对比两条轨迹定位首次分叉 Step 与精确阶段。
-- [ ] **非确定性来源系统排查与可选 `Deterministic Research Mode`**：覆盖 `random`/`numpy`/`torch`/`cuda` 种子、独立采样与训练 RNG、`CUBLAS_WORKSPACE_CONFIG=:4096:8`、`torch.use_deterministic_algorithms(True, warn_only=...)`、SDPA backend（`math` vs `flash`/`mem_efficient`）、TF32 开关、cuDNN 确定性设置及 RNG 状态快照；明确报告硬件/算子对严格确定性的支持与限制，不虚构 bitwise reproducibility。
-- [ ] **在线重复实验（`runs/v2_1/determinism/`）**：在 `seed=17` 与 `seed=29` 下执行默认模式 vs 确定性模式的 `A/A` 与 `E/E` 重复实验（各重复 2 次），报告首次分叉 Step、Token/Reward/Advantage/预测一致率、参数 L2/Linf 差、指标差与耗时/显存开销。
-- [ ] **重验 `E/F` 门控实验**：在确定性研究模式下重跑 `E/F`（`seed=17, 29, 53`），区分门控生效前差异、首次有效门控事件与门控后分叉；并补充固定 Rollout + 相同初始权重的单步更新实验隔离门控真实影响。
+### Phase 1 — `v2.1.1` 训练非确定性排查与确定性研究模式【P0 — 已完成】
+- [x] **逐 Step 训练轨迹审计工具**（`src/verirl/rollout/determinism.py` + `train_grpo` 钩子）：记录 Python/NumPy/Torch CPU/CUDA RNG 摘要、Prompt ID 与输入 token IDs、生成 token IDs、Task/Aux/Total Reward、实际 Advantage、Old/Ref/Current Logprob、KL、Loss、Grad Norm、梯度摘要、可训练参数摘要、Optimizer State 摘要，并自动对比两条轨迹定位首次分叉 Step 与精确阶段。
+- [x] **非确定性来源系统排查与可选 `Deterministic Research Mode`**：覆盖 `random`/`numpy`/`torch`/`cuda` 种子、独立采样与训练 RNG、`CUBLAS_WORKSPACE_CONFIG=:4096:8`、`torch.use_deterministic_algorithms(True, warn_only=...)`、SDPA backend（`math` vs `flash`/`mem_efficient`）、TF32 开关、cuDNN 确定性设置及 RNG 状态快照；明确报告硬件/算子对严格确定性的支持与限制，不虚构 bitwise reproducibility。
+- [x] **在线重复实验（`runs/v2_1/determinism/`）**：在 `seed=17` 与 `seed=29` 下执行进程严格隔离的默认模式 vs 确定性模式 `A/A` 与 `E/E` 重复实验（各重复 2 次），4/4 default 在 step 0–1 分叉，4/4 det 实现 100% bit-exact（`L2=0.0`, `392/392` 张量一致）。
+- [x] **重验 `E/F` 门控实验**：在确定性研究模式下重跑 `E/F`（`seed=17, 29, 53`），3/3 全部在首个全错辅助方差步（step 4 / 4 / 10）精确于 `applied_advantages` 首次分叉，且净 OOD 差异极小（`0.0 / 0.0 / -0.8 pp`）。
 
-### Phase 2 — `v2.1.2` 随机种子解耦与受控因果实验【P0】
-- [ ] **完全解耦随机种子**：在 `scripts/run_v2_1.py` 及 `GRPOConfig` / `SFTConfig` 中显式分离并记录 `data_seed`、`sft_seed`（含 `lora_init_seed` / `sft_shuffle_seed`）、`schedule_seed`（含独立 `order_seed` 与 `prompt_set_seed`）、`rollout_seed`、`optimizer_seed`、`bootstrap_seed`。
-- [ ] **四大受控因果实验（`runs/v2_1/causal/`，固定 12 步 × 2 题 × 4 候选 = 96 rollouts/arm）**：
-  - **实验一（SFT 初始策略影响）**：固定数据集、`schedule_seed=42`、`rollout_seed=101`，变化 `sft_seed ∈ {17, 29, 53}`（组 `A`、`D`，复用实验四对应切片）。
-  - **实验二（Rollout 随机性影响）**：固定同一 SFT checkpoint 与 `schedule_seed=42`，变化 `rollout_seed ∈ {101, 202, 303}`（组 `A`、`D`，复用实验四对应切片）。
-  - **实验三（训练输入顺序 vs 题目集合影响）**：固定 SFT 与 `rollout_seed=101`，分别仅改变**相同题目集合的排列顺序**（`order_seed ∈ {0, 1, 2}`）与改变**训练题目集合**（`prompt_set_seed ∈ {42, 100, 200}`），不混淆两变量。
-  - **实验四（3×3×2 SFT × Rollout 交叉实验）**：`sft_seed ∈ {17, 29, 53}` × `rollout_seed ∈ {101, 202, 303}` × `arm ∈ {A, D}`，共 18 次受控 GRPO 训练，报告全套行为指标、有效对照组、全错辅助占比、Call Attempt Rate、Pass@G 与方差分解。
+### Phase 2 — `v2.1.2` 随机种子解耦与受控因果实验【P0 — 已完成】
+- [x] **完全解耦随机种子**：在 `scripts/run_v2_1.py` 及 `GRPOConfig` / `SFTConfig` 中显式分离并记录 `data_seed`、`sft_seed`（含 `lora_init_seed` / `sft_shuffle_seed`）、`schedule_seed`（含正交 `order_seed` 与 `prompt_set_seed`）、`rollout_seed`、`optimizer_seed`、`bootstrap_seed`。
+- [x] **四大受控因果实验（`runs/v2_1/causal/`，33 次运行，固定 12 步 × 2 题 × 4 候选 = 96 rollouts/arm）**：
+  - **实验一（SFT 初始策略影响）**、**实验二（Rollout 随机性影响）**、**实验三（训练输入顺序 vs 题目集合严格分离）**、**实验四（3×3×2 SFT × Rollout × `{A, D}` 交叉矩阵 + ANOVA SS 方差分解）**全部完成。
 
-### Phase 3 — `v2.1.3` 奖励机制与真实梯度层面验证【P0】
-- [ ] **固定 Rollout 机制对照与真实梯度测量**（`src/verirl/algorithms/gradient_audit.py`、`scripts/verify_advantage_gradients.py`、`tests/test_advantage_gradients.py`）：
-  - 在 `D`（Standard GRPO）、`E`（Decoupled `g=1`）、`F`（Decoupled `g=0`）下覆盖全部 8 类工况（全对、全错同格式、全错异格式、部分对、全错异任务分、极低成功率、辅助权重变化、不同 Group Size）。
-  - 在小模型与真实 `Qwen/Qwen2.5-1.5B-Instruct` 单步固定候选上直接测量**策略梯度、KL 正则梯度、总梯度、裁剪前后范数、梯度余弦相似度与 AdamW 实际参数更新量**，清晰界定门控可消除与无法消除的更新信号。
+### Phase 3 — `v2.1.3` 奖励机制与真实梯度层面验证【P0 — 已完成】
+- [x] **固定 Rollout 机制对照与真实梯度测量**（`src/verirl/algorithms/gradient_audit.py`、`scripts/verify_advantage_gradients.py`、`tests/test_advantage_gradients.py`）：完成 8 工况小模型与真实 `Qwen/Qwen2.5-1.5B-Instruct` 精确 token ID 单步梯度实测，验证标准 GRPO 缩放不变性、AdamW 首步缩放不变性抵消 `E` 衰减以及 `F` 门控下残余 KL 梯度回拉更新。
 
-### Phase 4 — `v2.1.4` 独立统计复核与工程可靠性【P1】
-- [ ] **独立统计复核程序**（`scripts/audit_v2_independent.py`）：不调用 `verirl.compare` 核心汇总统计函数，直接从冻结任务与原始预测独立复算全部指标、配对胜平负、多种子统计、2×2 交互与 Bootstrap CI，附带独立人工定义判分预期测试集，复核 V2.0 与 V2.1 两套实验并明确共享依赖与残余盲区。
-- [ ] **增强统计展示**（`src/verirl/compare.py`）：补充逐种子原始值、跨种子均值/标准差/最小最大值、场景内抽样波动 vs 跨种子波动分解、分层两阶段 Bootstrap 及小种子数独立性限制声明。
-- [ ] **完整配置指纹与续跑回归测试**（`scripts/run_v2.py`、`scripts/run_v2_1.py`、`tests/test_resume_fingerprint.py`）：覆盖全部训练超参、模型修订、数据与 SFT 摘要、全部种子、生成/优势/判分/输入计划/确定性/精度/算法版本，并在恢复前验证权重/预测/日志/摘要完整性。
-- [ ] **依赖、版本与 CPU-only 兼容性修复**：同步更新 `pyproject.toml`、`src/verirl/__init__.py`、`uv.lock` 至 `2.1.0`，验证纯 CPU 环境测试、`train` 可选依赖测试、Ruff 与旧 CLI 向后兼容。
+### Phase 4 — `v2.1.4` 独立统计复核与工程可靠性【P1 — 已完成】
+- [x] **独立统计复核程序**（`scripts/audit_v2_independent.py`）：零 `torch`、零 `verirl.compare` 导入、12/12 人工判分预期测试集通过，独立复核 V2.0（`<=1e-12`）与 V2.1 全部 33 组因果实验及 ANOVA SS（`max_rate_diff=0.0`）。
+- [x] **增强统计展示**（`src/verirl/compare.py`）：新增 `compute_v2_1_extended_multiseed_stats`，分离场景内 SE 与跨种子 SE 并实现两阶段分层 Bootstrap，明示小种子数独立性限制。
+- [x] **完整配置指纹与续跑回归测试**（`src/verirl/run_fingerprint.py`、`scripts/run_v2.py`、`scripts/run_v2_1.py`、`tests/test_resume_fingerprint.py`）：22 项参数变更回归测试与产物完整性校验全通过。
+- [x] **依赖、版本与 CPU-only 兼容性修复**：`pyproject.toml`、`src/verirl/__init__.py`、`uv.lock` 统一同步至 `2.1.0`，纯 CPU 模拟测试与全量测试全绿。
 
-### Phase 5 — `v2.1.5` V2.0 报告勘误、V2.1 完整报告与跨模型审查【P0】
-- [ ] 在保留全部 V2.0 原始数据和历史结果前提下，在 `docs/EXPERIMENTS_V2.md`、`README.md`、`CHANGELOG.md` 中添加明确勘误并逐条修正五类问题。
-- [ ] 完成 `docs/EXPERIMENTS_V2_1.md`，更新 `docs/ROADMAP_V2_1.md`、`docs/ROADMAP.md`、`README.md`、`CHANGELOG.md`。
-- [ ] 调度独立模型（Codex High）对 V2.1 核心代码、统计复核与报告进行交叉审查并逐条核验修复。
-- [ ] 全量敏感信息扫描、Git 排除校验与 `feat/v2.1` 本地阶段提交。
+### Phase 5 — `v2.1.5` V2.0 报告勘误、V2.1 完整报告与跨模型审查【P0 — 已完成】
+- [x] 在保留全部 V2.0 原始数据和历史结果前提下，在 `docs/EXPERIMENTS_V2.md`、`README.md`、`CHANGELOG.md` 中完成五项勘误。
+- [x] 完成 `docs/EXPERIMENTS_V2_1.md`，更新 `docs/ROADMAP_V2_1.md`、`docs/ROADMAP.md`、`README.md`、`CHANGELOG.md`。
+- [x] 完成独立跨模型审查（Codex `gpt-6.3-astra` High），发现的 2 Critical / 6 Major / 3 Minor 全部核验并修复。
+- [x] 全量敏感信息扫描、Git 排除校验与 `feat/v2.1` 本地交付完成（详见 [EXPERIMENTS_V2_1.md](EXPERIMENTS_V2_1.md)）。
