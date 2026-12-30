@@ -411,16 +411,17 @@ def main() -> int:
         act_idx = [i for i, a in enumerate(adv_out.active_mask.tolist()) if a]
 
         configs = [
-            ("grpo_only", "none", 0.0),
-            ("grpo_plus_paired_margin_0p5", "paired_margin", 0.5),
-            ("grpo_plus_action_ce_0p5", "action_ce", 0.5),
-            ("pure_paired_margin_0p5", "paired_margin", 0.5),
-            ("pure_action_ce_0p5", "action_ce", 0.5),
+            ("grpo_only", "none", 0.0, 2.0),
+            ("grpo_plus_dead_margin_m2_0p5", "paired_margin", 0.5, 2.0),
+            ("grpo_plus_active_margin_m10_0p25", "paired_margin", 0.25, 10.0),
+            ("grpo_plus_action_ce_0p25", "action_ce", 0.25, 10.0),
+            ("pure_active_margin_m10_0p25", "paired_margin", 0.25, 10.0),
+            ("pure_action_ce_0p25", "action_ce", 0.25, 10.0),
         ]
         rows_out = []
         base_g = None
         base_u = None
-        for lbl, amode, aw in configs:
+        for lbl, amode, aw, amarg in configs:
             r, gvec, uvec = _measure_single_step(
                 label=lbl,
                 model=p_model,
@@ -441,7 +442,7 @@ def main() -> int:
                 active_indices=act_idx,
                 aux_mode=amode,
                 aux_weight=aw,
-                action_margin=2.0,
+                action_margin=amarg,
                 kl_coef=0.04,
                 max_grad_norm=1.0,
                 bf16=True,

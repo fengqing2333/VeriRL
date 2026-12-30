@@ -1012,6 +1012,7 @@ def run_grpo_job(
     learning_rate: float = 1e-5,
     kl_coef: float = 0.04,
     zero_var_filter: str = "none",
+    temperature: float = 1.0,
     pairing_mode: str = "same_scenario",
     prompt_set_seed: int = 42,
     pair_seed: int = 0,
@@ -1060,6 +1061,7 @@ def run_grpo_job(
         "learning_rate": learning_rate,
         "kl_coef": kl_coef,
         "zero_var_filter": zero_var_filter,
+        "temperature": temperature,
         "pairing_mode": pairing_mode,
         "prompt_set_seed": prompt_set_seed,
         "pair_seed": pair_seed,
@@ -1125,7 +1127,7 @@ def run_grpo_job(
         zero_var_filter=zero_var_filter,
         max_new_tokens=144,
         max_prompt_tokens=512,
-        temperature=1.0,
+        temperature=temperature,
         top_p=1.0,
         top_k=0,
         repetition_penalty=1.0,
@@ -1266,7 +1268,15 @@ def main() -> int:
     parser.add_argument(
         "--suite",
         required=True,
-        choices=("pilot", "freeze-data", "v3_0", "v3_1_schedule", "v3_1_candidates"),
+        choices=(
+            "pilot",
+            "freeze-data",
+            "v3_0",
+            "v3_1_schedule",
+            "v3_1_candidates",
+            "v3_1_screen2",
+            "v3_1_48step",
+        ),
     )
     parser.add_argument("--model", default=DEFAULT_MODEL)
     parser.add_argument("--data-dir", default="runs/v3/data_frozen")
@@ -1566,6 +1576,176 @@ def main() -> int:
             )
         _write_json(
             cand_dir / "candidates_summary.json",
+            {
+                k: {
+                    "paired_family": v["paired_strict_pass_family_weighted"],
+                    "strict": v["overall_strict_success_rate"],
+                    "fc": v["missing_arg_false_call_rate"],
+                    "oc": v["over_clarification_rate"],
+                    "refusal": v["refusal"]["refusal_strict_rate"],
+                }
+                for k, v in results.items()
+            },
+        )
+        return 0
+
+    if args.suite == "v3_1_screen2":
+        # Follow-up 12-step screen after observing margin=2.0 had 0/12 active hinge steps
+        # (in-domain s_gap in [6.0, 11.0]) and entropy ~0.01 caused 70% zero-var groups.
+        scr_dir = runs_root / "v3_1" / "screen2_12step"
+        specs2 = [
+            (
+                "cand2b_active_margin_m10_lam0p25",
+                dict(
+                    pairing_mode="same_scenario",
+                    aux_loss_mode="paired_margin",
+                    aux_loss_weight=0.25,
+                    action_margin=10.0,
+                ),
+            ),
+            (
+                "ctrl_mispaired_active_margin_m10_lam0p25",
+                dict(
+                    pairing_mode="stratified_derangement",
+                    pair_seed=11,
+                    aux_loss_mode="paired_margin",
+                    aux_loss_weight=0.25,
+                    action_margin=10.0,
+                ),
+            ),
+            (
+                "cand3b_explore_t1p2_zvf_lr5e6",
+                dict(
+                    pairing_mode="same_scenario",
+                    zero_var_filter="task",
+                    temperature=1.2,
+                    learning_rate=5e-6,
+                    aux_loss_mode="none",
+                    aux_loss_weight=0.0,
+                ),
+            ),
+            (
+                "cand2c_active_margin_m10_t1p2_zvf",
+                dict(
+                    pairing_mode="same_scenario",
+                    zero_var_filter="task",
+                    temperature=1.2,
+                    learning_rate=5e-6,
+                    aux_loss_mode="paired_margin",
+                    aux_loss_weight=0.25,
+                    action_margin=10.0,
+                ),
+            ),
+        ]
+        results = {}
+        for name, kw in specs2:
+            rid = f"{name}_12s_roll101"
+            results[rid] = run_grpo_job(
+                suite="v3_1_screen2",
+                run_id=rid,
+                run_dir=scr_dir / rid,
+                model_name=args.model,
+                sft_checkpoint_dir=sft_ckpt,
+                train_tasks=splits["train"],
+                eval_tasks=splits["dev"],
+                eval_refusal_tasks=splits["dev_refusal"],
+                num_steps=12,
+                rollout_seed=101,
+                **kw,
+            )
+        _write_json(
+            scr_dir / "screen2_summary.json",
+            {
+                k: {
+                    "paired_family": v["paired_strict_pass_family_weighted"],
+                    "strict": v["overall_strict_success_rate"],
+                    "fc": v["missing_arg_false_call_rate"],
+                    "oc": v["over_clarification_rate"],
+                    "refusal": v["refusal"]["refusal_strict_rate"],
+                }
+                for k, v in results.items()
+            },
+        )
+        return 0
+
+    if args.suite == "v3_1_48step":
+        # 48-step (384 rollouts) verification of Top <= 2 candidates + controls + G=8 budget check
+        long_dir = runs_root / "v3_1" / "long_48step"
+        specs48 = [
+            # Control: Standard GRPO (unpaired_balanced, 48 steps, 384 rollouts)
+            (
+                "ctrl_std_grpo_unpaired_48s",
+                dict(num_steps=48, pairing_mode="unpaired_balanced"),
+            ),
+            # Control: Same-scenario lambda=0 (48 steps, 384 rollouts)
+            (
+                "ctrl_same_pair_lam0_48s",
+                dict(num_steps=48, pairing_mode="same_scenario"),
+            ),
+            # Candidate A: Active Paired Action-Margin (m=10.0, lam=0.25, 48 steps)
+            (
+                "candA_active_margin_m10_lam0p25_48s",
+                dict(
+                    num_steps=48,
+                    pairing_mode="same_scenario",
+                    aux_loss_mode="paired_margin",
+                    aux_loss_weight=0.25,
+                    action_margin=10.0,
+                ),
+            ),
+            # Matched-supervision Action-CE control (lam=0.25, 48 steps)
+            (
+                "ctrl_action_ce_lam0p25_48s",
+                dict(
+                    num_steps=48,
+                    pairing_mode="same_scenario",
+                    aux_loss_mode="action_ce",
+                    aux_loss_weight=0.25,
+                ),
+            ),
+            # Candidate B: Stabilized Explore + Task Zero-Var Filter (T=1.2, lr=5e-6, 48 steps)
+            (
+                "candB_explore_t1p2_zvf_lr5e6_48s",
+                dict(
+                    num_steps=48,
+                    pairing_mode="same_scenario",
+                    zero_var_filter="task",
+                    temperature=1.2,
+                    learning_rate=5e-6,
+                ),
+            ),
+            # G=8 Matched-Rollout-Budget control (24 steps x 2 prompts x 8 gens = 384 rollouts)
+            (
+                "ctrl_g8_matched_rollouts_24s",
+                dict(
+                    num_steps=24,
+                    num_generations=8,
+                    pairing_mode="same_scenario",
+                    zero_var_filter="task",
+                    temperature=1.2,
+                    learning_rate=5e-6,
+                ),
+            ),
+        ]
+        results = {}
+        for name, kw in specs48:
+            eff_steps = kw.pop("num_steps", 48)
+            rid = f"{name}_roll101"
+            results[rid] = run_grpo_job(
+                suite="v3_1_48step",
+                run_id=rid,
+                run_dir=long_dir / rid,
+                model_name=args.model,
+                sft_checkpoint_dir=sft_ckpt,
+                train_tasks=splits["train"],
+                eval_tasks=splits["dev"],
+                eval_refusal_tasks=splits["dev_refusal"],
+                num_steps=eff_steps,
+                rollout_seed=101,
+                **kw,
+            )
+        _write_json(
+            long_dir / "long_48step_summary.json",
             {
                 k: {
                     "paired_family": v["paired_strict_pass_family_weighted"],
