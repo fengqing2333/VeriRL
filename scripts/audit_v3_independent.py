@@ -125,7 +125,11 @@ def independent_eval_one(task: Mapping[str, Any], completion: str) -> tuple[bool
     distractors = task.get("distractors", [])
 
     if call_matches:
-        if len(call_matches) != 1 or _CALL_RE.sub("", cleaned).strip():
+        if (
+            len(call_matches) != 1
+            or _CALL_RE.sub("", cleaned).strip()
+            or re.search(r"</?(clarify|refuse)>", cleaned, re.IGNORECASE)
+        ):
             return False, "malformed_output", False
         try:
             obj = json.loads(call_matches[0].strip())
@@ -167,7 +171,9 @@ def independent_eval_one(task: Mapping[str, Any], completion: str) -> tuple[bool
             if k in props and not _type_ok(v, str(props[k].get("type", ""))):
                 return False, "wrong_arg_type", copied
         for k, ev in exp_args.items():
-            if k not in act_args or not _values_eq(act_args[k], ev):
+            if k not in act_args:
+                return False, "missing_required_arg", copied
+            if not _values_eq(act_args[k], ev):
                 return False, "wrong_arg_value", copied
         return True, "none", copied
 
