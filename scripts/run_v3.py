@@ -1276,6 +1276,8 @@ def main() -> int:
             "v3_1_candidates",
             "v3_1_screen2",
             "v3_1_48step",
+            "v3_2_formal",
+            "v3_2_bfcl",
         ),
     )
     parser.add_argument("--model", default=DEFAULT_MODEL)
@@ -1757,6 +1759,297 @@ def main() -> int:
                 for k, v in results.items()
             },
         )
+        return 0
+
+    if args.suite == "v3_2_formal":
+        # Strictly requires docs/V3_PROTOCOL.md to exist before unsealing heldout_test!
+        proto_p = Path("docs/V3_PROTOCOL.md")
+        if not proto_p.exists():
+            raise FileNotFoundError(
+                "docs/V3_PROTOCOL.md must be written and frozen before running --suite v3_2_formal!"
+            )
+        formal_splits = _load_frozen_v3_splits(data_dir, allow_heldout=True)
+        formal_dir = runs_root / "v3_2" / "formal"
+        sft_seeds = (107, 211, 307)
+        roll_seeds = (401, 503, 607)
+
+        summary_rows: dict[str, Any] = {
+            "protocol_sha256": hashlib.sha256(proto_p.read_bytes()).hexdigest(),
+            "sft": {},
+            "continued_sft": {},
+            "std_grpo": {},
+            "active_margin": {},
+            "schedule_sensitivity": {},
+        }
+
+        for ss in sft_seeds:
+            s_dir = formal_dir / f"sft_seed{ss}"
+            s_m = run_sft_job(
+                suite="v3_2_formal",
+                run_id=f"v3_2_sft_seed{ss}",
+                run_dir=s_dir,
+                model_name=args.model,
+                train_tasks=formal_splits["train"],
+                eval_tasks=formal_splits["heldout_test"],
+                eval_refusal_tasks=formal_splits["heldout_refusal"],
+                sft_seed=ss,
+                num_epochs=1,
+                split_prefix="heldout",
+            )
+            summary_rows["sft"][str(ss)] = s_m["paired_strict_pass_family_weighted"]
+
+            cs_dir = formal_dir / f"continued_sft_seed{ss}"
+            cs_m = run_sft_job(
+                suite="v3_2_formal",
+                run_id=f"v3_2_continued_sft_seed{ss}",
+                run_dir=cs_dir,
+                model_name=args.model,
+                train_tasks=formal_splits["train"],
+                eval_tasks=formal_splits["heldout_test"],
+                eval_refusal_tasks=formal_splits["heldout_refusal"],
+                sft_seed=ss + 1000,
+                num_epochs=1,
+                learning_rate=5e-5,
+                init_checkpoint_dir=s_dir / "checkpoint",
+                split_prefix="heldout",
+            )
+            summary_rows["continued_sft"][str(ss)] = cs_m["paired_strict_pass_family_weighted"]
+
+            for rs in roll_seeds:
+                g_id = f"v3_2_std_grpo_sft{ss}_roll{rs}"
+                g_m = run_grpo_job(
+                    suite="v3_2_formal",
+                    run_id=g_id,
+                    run_dir=formal_dir / g_id,
+                    model_name=args.model,
+                    sft_checkpoint_dir=s_dir / "checkpoint",
+                    train_tasks=formal_splits["train"],
+                    eval_tasks=formal_splits["heldout_test"],
+                    eval_refusal_tasks=formal_splits["heldout_refusal"],
+                    num_steps=48,
+                    pairing_mode="unpaired_balanced",
+                    rollout_seed=rs,
+                    split_prefix="heldout",
+                )
+                summary_rows["std_grpo"][f"sft{ss}_roll{rs}"] = g_m[
+                    "paired_strict_pass_family_weighted"
+                ]
+
+                m_id = f"v3_2_active_margin_sft{ss}_roll{rs}"
+                m_m = run_grpo_job(
+                    suite="v3_2_formal",
+                    run_id=m_id,
+                    run_dir=formal_dir / m_id,
+                    model_name=args.model,
+                    sft_checkpoint_dir=s_dir / "checkpoint",
+                    train_tasks=formal_splits["train"],
+                    eval_tasks=formal_splits["heldout_test"],
+                    eval_refusal_tasks=formal_splits["heldout_refusal"],
+                    num_steps=48,
+                    pairing_mode="same_scenario",
+                    aux_loss_mode="paired_margin",
+                    aux_loss_weight=0.25,
+                    action_margin=10.0,
+                    rollout_seed=rs,
+                    split_prefix="heldout",
+                )
+                summary_rows["active_margin"][f"sft{ss}_roll{rs}"] = m_m[
+                    "paired_strict_pass_family_weighted"
+                ]
+
+        # 2 Schedule sensitivity checks (batch_order_seed in {1, 2}) on sft107, roll401
+        s107_ckpt = formal_dir / "sft_seed107" / "checkpoint"
+        for bo in (1, 2):
+            for arm_tag, arm_kw in (
+                ("std_grpo", dict(pairing_mode="unpaired_balanced")),
+                (
+                    "active_margin",
+                    dict(
+                        pairing_mode="same_scenario",
+                        aux_loss_mode="paired_margin",
+                        aux_loss_weight=0.25,
+                        action_margin=10.0,
+                    ),
+                ),
+            ):
+                rid = f"v3_2_sched_{arm_tag}_sft107_roll401_ord{bo}"
+                sm = run_grpo_job(
+                    suite="v3_2_formal_sched",
+                    run_id=rid,
+                    run_dir=formal_dir / rid,
+                    model_name=args.model,
+                    sft_checkpoint_dir=s107_ckpt,
+                    train_tasks=formal_splits["train"],
+                    eval_tasks=formal_splits["heldout_test"],
+                    eval_refusal_tasks=formal_splits["heldout_refusal"],
+                    num_steps=48,
+                    batch_order_seed=bo,
+                    rollout_seed=401,
+                    split_prefix="heldout",
+                    **arm_kw,
+                )
+                summary_rows["schedule_sensitivity"][rid] = sm[
+                    "paired_strict_pass_family_weighted"
+                ]
+
+        _write_json(formal_dir / "v3_2_formal_summary.json", summary_rows)
+        return 0
+
+    if args.suite == "v3_2_bfcl":
+        from verirl.data.bfcl_transfer import (
+            evaluate_bfcl_transfer_predictions,
+            load_frozen_bfcl_transfer_subset,
+        )
+
+        bfcl_exs, bfcl_man = load_frozen_bfcl_transfer_subset(
+            runs_root / "bfcl_frozen", num_simple=100, num_irrelevance=100
+        )
+        bfcl_out_dir = runs_root / "v3_2" / "bfcl"
+        bfcl_out_dir.mkdir(parents=True, exist_ok=True)
+        formal_dir = runs_root / "v3_2" / "formal"
+        _enable_determinism(bf16=True)
+        tokenizer = _load_tokenizer(args.model)
+
+        eval_targets: list[tuple[str, Path]] = []
+        for ss in (107, 211, 307):
+            eval_targets.append((f"sft_seed{ss}", formal_dir / f"sft_seed{ss}" / "checkpoint"))
+            eval_targets.append(
+                (f"continued_sft_seed{ss}", formal_dir / f"continued_sft_seed{ss}" / "checkpoint")
+            )
+            eval_targets.append(
+                (
+                    f"std_grpo_sft{ss}_roll401",
+                    formal_dir / f"v3_2_std_grpo_sft{ss}_roll401" / "checkpoint" / "policy",
+                )
+            )
+            eval_targets.append(
+                (
+                    f"active_margin_sft{ss}_roll401",
+                    formal_dir / f"v3_2_active_margin_sft{ss}_roll401" / "checkpoint" / "policy",
+                )
+            )
+
+        all_bfcl: dict[str, Any] = {"manifest": bfcl_man, "results": {}}
+        for tag, ckpt_path in eval_targets:
+            if not ckpt_path.exists():
+                raise FileNotFoundError(f"Missing checkpoint for BFCL eval: {ckpt_path}")
+            res_file = bfcl_out_dir / f"bfcl_{tag}.json"
+            preds_file = bfcl_out_dir / f"bfcl_{tag}_preds.jsonl"
+            ckpt_dig = compute_checkpoint_digest(ckpt_path)
+            if res_file.exists() and preds_file.exists():
+                prev = json.loads(res_file.read_text(encoding="utf-8"))
+                if prev.get("checkpoint_digest") == ckpt_dig:
+                    print(f"[SKIP] bfcl_{tag} already verified")
+                    all_bfcl["results"][tag] = prev["summary"]
+                    continue
+
+            _reset_cuda()
+            t0 = time.perf_counter()
+            started_at = _utc_now()
+            base_model = _load_base_model(args.model, bf16=True)
+            model = PeftModel.from_pretrained(base_model, str(ckpt_path), is_trainable=False)
+            model.eval()
+            device = next(model.parameters()).device
+            pad_id = int(tokenizer.pad_token_id if tokenizer.pad_token_id is not None else 0)
+            eos_id = tokenizer.eos_token_id
+
+            raw_preds: dict[str, str] = {}
+            with torch.no_grad():
+                for start in range(0, len(bfcl_exs), 8):
+                    chunk = bfcl_exs[start : start + 8]
+                    encs = []
+                    for ex in chunk:
+                        ids = tokenizer.encode(ex.formatted_prompt, add_special_tokens=False)
+                        if len(ids) > 768:
+                            ids = ids[-768:]
+                        encs.append(ids)
+                    max_len = max(len(x) for x in encs)
+                    bsz = len(encs)
+                    input_ids = torch.full((bsz, max_len), pad_id, dtype=torch.long, device=device)
+                    attn_mask = torch.zeros((bsz, max_len), dtype=torch.long, device=device)
+                    for i, seq in enumerate(encs):
+                        sl = len(seq)
+                        input_ids[i, max_len - sl :] = torch.tensor(
+                            seq, dtype=torch.long, device=device
+                        )
+                        attn_mask[i, max_len - sl :] = 1
+                    gkw: dict[str, Any] = {
+                        "input_ids": input_ids,
+                        "attention_mask": attn_mask,
+                        "max_new_tokens": 160,
+                        "do_sample": False,
+                        "pad_token_id": pad_id,
+                        "use_cache": True,
+                    }
+                    if eos_id is not None:
+                        gkw["eos_token_id"] = eos_id
+                    with torch.autocast(device_type="cuda", dtype=torch.bfloat16):
+                        out_ids = model.generate(**gkw)
+                    gen_only = out_ids[:, max_len:]
+                    for i, ex in enumerate(chunk):
+                        raw_preds[ex.item_id] = tokenizer.decode(
+                            gen_only[i], skip_special_tokens=True
+                        )
+
+            with preds_file.open("w", encoding="utf-8", newline="\n") as fh:
+                for ex in bfcl_exs:
+                    fh.write(
+                        json.dumps(
+                            {
+                                "item_id": ex.item_id,
+                                "subset": ex.subset,
+                                "completion": raw_preds[ex.item_id],
+                            },
+                            ensure_ascii=False,
+                        )
+                        + "\n"
+                    )
+            scored = evaluate_bfcl_transfer_predictions(bfcl_exs, raw_preds)
+            wall_sec = time.perf_counter() - t0
+            peak_vram = float(torch.cuda.max_memory_allocated() / MIB)
+            payload = {
+                "tag": tag,
+                "checkpoint_path": str(ckpt_path),
+                "checkpoint_digest": ckpt_dig,
+                "wall_sec": round(wall_sec, 3),
+                "peak_vram_mib": round(peak_vram, 2),
+                "summary": {
+                    "simple": scored["simple"],
+                    "irrelevance": scored["irrelevance"],
+                },
+                "per_item": scored["per_item"],
+            }
+            _write_json(res_file, payload)
+            all_bfcl["results"][tag] = payload["summary"]
+            _append_job_ledger(
+                {
+                    "run_id": f"bfcl_{tag}",
+                    "suite": "v3_2_bfcl",
+                    "job_type": "bfcl_eval",
+                    "status": "completed",
+                    "started_at": started_at,
+                    "ended_at": _utc_now(),
+                    "gpu_seconds": round(wall_sec, 3),
+                    "peak_vram_mib": round(peak_vram, 2),
+                    "artifact_bytes": res_file.stat().st_size + preds_file.stat().st_size,
+                    "config_fingerprint": ckpt_dig,
+                    "headline": {
+                        "simple_exact": scored["simple"]["exact_call_rate"],
+                        "irr_refuse": scored["irrelevance"]["explicit_refuse_rate"],
+                        "irr_fc": scored["irrelevance"]["false_call_rate"],
+                    },
+                }
+            )
+            print(
+                f"[DONE] bfcl_{tag} | wall={wall_sec:.1f}s | "
+                f"simple={scored['simple']['exact_call_rate']*100:.1f}% | "
+                f"irr_refuse={scored['irrelevance']['explicit_refuse_rate']*100:.1f}% | "
+                f"irr_fc={scored['irrelevance']['false_call_rate']*100:.1f}%"
+            )
+            del model, base_model
+            _reset_cuda()
+
+        _write_json(bfcl_out_dir / "v3_2_bfcl_summary.json", all_bfcl)
         return 0
 
     return 0
