@@ -2,6 +2,7 @@
 
 from verirl.verifiers import text_to_sql as text_to_sql  # Registers built-in 'text_to_sql' plugin
 from verirl.verifiers import tool_use as tool_use  # Registers built-in 'tool_use' plugin
+from verirl.verifiers import tool_use_v3 as tool_use_v3  # Registers built-in 'tool_use_v3' plugin
 from verirl.verifiers.base import (
     EvalResult,
     HeldoutEvaluator,
@@ -39,6 +40,12 @@ from verirl.verifiers.tool_use import (
     detect_copied_distractors,
     parse_tool_response,
 )
+from verirl.verifiers.tool_use_v3 import (
+    V3_EVALUATOR_VERSION,
+    ToolUseV3HeldoutEvaluator,
+    ToolUseV3Verifier,
+    compute_v3_metrics,
+)
 
 __all__ = [
     "EvalResult",
@@ -51,10 +58,14 @@ __all__ = [
     "TextToSQLHeldoutEvaluator",
     "TextToSQLVerifier",
     "ToolUseHeldoutEvaluator",
+    "ToolUseV3HeldoutEvaluator",
+    "ToolUseV3Verifier",
     "ToolUseVerifier",
     "TrainingVerifier",
+    "V3_EVALUATOR_VERSION",
     "VALID_RECIPES",
     "VerifierResult",
+    "compute_v3_metrics",
     "detect_copied_distractors",
     "evaluate_predictions",
     "get_evaluator",
