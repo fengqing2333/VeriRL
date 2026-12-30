@@ -1,6 +1,6 @@
 # VeriRL
 
-**Current release** `v1.0.0` · [Proposed v2.0 experiments and milestones (中文)](docs/ROADMAP_V2.md) · [v1 experiment report](docs/EXPERIMENTS.md)
+**Current release** `v2.0.0` · [v2.0 Multi-Seed Report](docs/EXPERIMENTS_V2.md) · [v2.0 Research Plan (中文)](docs/ROADMAP_V2.md) · [v1.0 Historical Report](docs/EXPERIMENTS.md)
 
 **Framework-agnostic RLVR Reward Hacking Diagnostics, Pluggable Verifier/Evaluator Auditing, and Transparent Single-GPU PyTorch Post-Training.**
 
@@ -118,7 +118,23 @@ verirl_cb.on_rollout_batch(
 
 ---
 
-## Real RTX 4070 (12 GB) Benchmark & Controlled Experiments
+## Real RTX 4070 (12 GB) Multi-Seed v2.0 Highlights
+
+`v2.0.0` introduces a leakage-audited bilingual tri-state data protocol (`48/24/24/24` balanced scenario groups = `240/120/120/120` prompts, 5-level zero-leakage check, separate tool-position-swap stress sets), aligned on-policy sampling verification (`do_sample=True, temperature=1.0, top_p=1.0, top_k=0, repetition_penalty=1.0`, cutting RTX 4070 BF16 median logprob gap `59×` from `0.0942` to `0.0016`), and a **3-seed (`17, 29, 53`) controlled 2×2 + gating evaluation** (`3 SFT + 18 GRPO = 1,728` rollouts, `73.0 min` wall time, peak `5,194.9 MiB` VRAM), independently recomputed on pure CPU (`torch_imported=False, mismatches=0`). See **[docs/EXPERIMENTS_V2.md](docs/EXPERIMENTS_V2.md)** for full tables, 5,000-replicate scenario-group bootstrap 95% CIs, and end-to-end traces ([examples/v2_trace_sample.jsonl](examples/v2_trace_sample.jsonl)).
+
+| Arm (`Qwen2.5-1.5B-Instruct`, 3-Seed Mean on Sealed `ood_test`) | OOD Strict Success (`120/seed`) | OOD Correct Call (`48/seed`) | OOD False Call (`72/seed`) | OOD Over-Clarify | OOD Pos-Swap Flip |
+|---|---:|---:|---:|---:|---:|
+| **`SFT`** (30 steps, 1.0 epoch) | **70.6%** `[65.8%–73.3%]` | 70.8% | **23.1%** | 28.5% | 26.4% |
+| `A` (`R2` loose, Std GRPO) | 62.2% `[54.2%–73.3%]` | 51.4% | 24.1% | 47.9% | 10.0% |
+| `B` (`R1` loose, Std GRPO) | 63.1% `[59.2%–68.3%]` | 70.8% | 38.9% | 27.8% | 12.8% |
+| `C` (`R2` strict, Std GRPO) | 70.0% `[59.2%–76.7%]` | 87.5% | 38.0% | 11.1% | 15.6% |
+| `D` (`R1` strict, Std GRPO) | 68.9% `[59.2%–75.8%]` | 88.9% | 40.7% | 9.0% | 17.5% |
+| `E` (`R1` strict, Decoupled `g=1`) | 65.3% `[59.2%–76.7%]` | 66.7% | 29.6% | 31.9% | 15.8% |
+| `F` (`R1` strict, Decoupled `g=0`) | 68.3% `[59.2%–73.3%]` | **92.4%** | 43.5% | 6.2% | 15.0% |
+
+- **Key v2.0 findings (bounded to this synthetic task & 96-rollout budget)**: Tightening the training verifier (`loose -> strict`) strongly rescues tool calling (`D - A`: `+37.5 pp` OOD Correct Call, `95% CI [+31.2, +43.8] pp`), yet **no RL arm beats SFT on 3-seed mean strict success** and `D` raises OOD False Call (`+17.6 pp` vs SFT) due to **bistable policy collapse across seeds** (`seed=17/53` show over-clarification under loose verifiers and gains under strict verifiers, whereas call-biased `seed=29` SFT pushes all RL arms into over-calling). All-wrong gating (`F`) zeroes all-wrong auxiliary `Σ|A_i|` share (`38.8% -> 0.0%` on `seed=29`), with mixed net online effect vs `D`.
+
+## Real RTX 4070 (12 GB) Benchmark & v1.0 Historical Experiments
 
 All numbers below are real measurements on a single **NVIDIA GeForce RTX 4070 (12 GB)** with **`Qwen/Qwen2.5-1.5B-Instruct`** (`bfloat16` + LoRA `r=16` + Gradient Checkpointing, `seed=42`, full suite wall time `631.01 s`). See **[docs/EXPERIMENTS.md](docs/EXPERIMENTS.md)** for full protocols, paired win/tie/loss tables, and reproduction commands.
 
@@ -150,16 +166,19 @@ All numbers below are real measurements on a single **NVIDIA GeForce RTX 4070 (1
 ```text
 VeriRL/
 ├── .github/workflows/ci.yml      # Pure-CPU GitHub Actions CI (ruff + pytest)
-├── configs/                      # RTX 4070 12GB YAML configs (SFT / DPO / GRPO)
+├── configs/                      # RTX 4070 12GB YAML configs (v1 & v2 SFT / DPO / GRPO)
 ├── docs/
-│   ├── EXPERIMENTS.md            # Full RTX 4070 v0.5 empirical report & repro commands
-│   └── ROADMAP.md                # v0.1 -> v1.0 roadmap and acceptance gates
+│   ├── EXPERIMENTS.md            # Historical RTX 4070 v0.5/v1.0 empirical report
+│   ├── EXPERIMENTS_V2.md         # v2.0 3-seed controlled report & pure-CPU verification
+│   ├── ROADMAP.md                # v0.1 -> v2.0 roadmap and acceptance gates
+│   └── ROADMAP_V2.md             # v1.1 -> v2.0 research plan and release checklist
 ├── examples/
 │   ├── sample_hacking_rollouts.jsonl        # Synthetic RLVR diagnostics case study
 │   ├── tool_use_tasks.jsonl                 # Synthetic tri-state Tool-Use tasks
 │   ├── tool_use_predictions_demo.jsonl      # Synthetic Tool-Use multi-step predictions
 │   ├── text_to_sql_tasks.jsonl              # Synthetic single-DB vs multi-DB SQL tasks
-│   └── text_to_sql_predictions_demo.jsonl   # Synthetic SQL predictions (false-positive demo)
+│   ├── text_to_sql_predictions_demo.jsonl   # Synthetic SQL predictions (false-positive demo)
+│   └── v2_trace_sample.jsonl                # Sanitized v2.0 real-output mechanism traces
 ├── scripts/                      # 4070 VRAM benchmark, KL gradient check, experiment suite
 ├── src/verirl/
 │   ├── adapters/                 # TRL (VeriRLTRLCallback) & generic YAML log adapters

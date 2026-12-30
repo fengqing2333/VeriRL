@@ -2,6 +2,28 @@
 
 All notable changes to `VeriRL` will be documented in this file.
 
+## [2.0.0] - 2026-12-30
+
+### Added
+- **v1.1 Balanced Data Protocol & 5-Level Zero-Leakage Audit (`src/verirl/data/tool_use_v2.py`, `scripts/generate_tool_use_data.py --protocol v2`)**:
+  - Preserves legacy v1 generators bit-for-bit while adding a frozen 4-split v2 protocol (`train=48`, `dev=24`, `id_test=24`, `ood_test=24` scenario groups = `240/120/120/120` prompts) with exact `tool × language (en/zh) × target_tool_position (0/1)` cross-coverage, 130 aligned language-independent refusal scenario pairs, counterfactual tool-order preservation, and separate paired position-swap stress sets (`*_pos_swap.jsonl`).
+  - Enforces 5-level deduplication and cross-split leakage checks (`scenario_signature` covering call args + visible-arg clarifications + language-independent refusal IDs, decoy-independent `prompt_text_only`, `order_invariant`, `formatted_input`, and actual tokenizer `truncated_tokens`) with whole-group resampling and SHA-256 frozen manifests (`Audit: PASS`, `0` overlaps, `0` truncations under `Qwen/Qwen2.5-1.5B-Instruct` tokenizer).
+  - Split `clarify_on_refuse` (should refuse -> clarify) from `over_clarification` (should call -> clarify) in `src/verirl/verifiers/tool_use.py` and `evaluation.py`, enforced strict JSON type checking before value comparison, strengthened multi-action output detection, removed overly broad `"to"`/`"from"` aliases, and added independent handwritten boundary and anti-leakage tests.
+- **v1.2 Sampling Logprob Alignment & Offline Recomputation (`src/verirl/rollout/sampling_audit.py`, `src/verirl/algorithms/offline_recompute.py`, `scripts/verify_sampling_alignment.py`)**:
+  - Added explicit `top_k`, `repetition_penalty`, `typical_p=1.0`, `min_p=None` propagation in `sampler.py` and `grpo.py`, plus `false_call_penalty`/`over_clarify_reward`/`format_weight` passthrough in `train_runner.py`.
+  - Verified FP32 no-dropout step-by-step generation logprobs vs pre-update `old_logps` (`max_abs_err <= 1e-5` across left-padding, EOS, truncation, and batch sizes 1/2/4; counterexamples with temperature/top-p/repetition-penalty diverging > `1e-2`–`1e-3`). Measured RTX 4070 BF16 error quantiles (`p50=0.0016, p95=0.1027, max=0.2503` aligned vs `p50=0.0942, max=0.5338` legacy).
+  - Added offline reward & advantage recomputation on cached prompt rollout groups (explicitly separated from 5-prompt scenario groups) and unified `>= task_success_threshold` across `advantages.py`.
+- **v1.3 & v2.0 Multi-Seed Controlled Experiments, Paired Bootstrap & Pure-CPU Verification (`configs/v2/`, `scripts/run_v2.py`, `scripts/recompute_v2_report.py`, `src/verirl/compare.py`, `docs/EXPERIMENTS_V2.md`, `examples/v2_trace_sample.jsonl`)**:
+  - Extended `src/verirl/compare.py` with strict split-digest & content-fingerprint verification, fixed lower-is-better paired win polarity for `false_call_rate`, 5,000-replicate scenario-group paired bootstrap 95% CIs (shared resample indices across all arms & seeds), 2×2 interaction contrast `(D-C)-(B-A)`, and pre-locked OOD decision verdicts.
+  - Executed resumable dev (`seed=42`, `20.9 min`) and formal 3-seed (`17, 29, 53`, `73.0 min`, 3 SFT + 18 GRPO = `1,728` rollouts, peak `5,194.9 MiB` VRAM) experiments on local RTX 4070.
+  - Independently recomputed all formal tables and CIs on pure CPU (`scripts/recompute_v2_report.py`: `torch_imported=False, matches_gpu_summary=True, mismatches=0`).
+
+### Fixed
+- Fixed cross-decoy clarification and cross-lingual refusal scenario leakage caught during independent cross-model review before formal data freeze.
+- Fixed `_trim_generated_tokens` in `src/verirl/rollout/sampler.py` so non-EOS pad tokens inside sequences are never prematurely truncated.
+- Unified `task_rewards >= task_success_threshold` gating boundary in `src/verirl/algorithms/advantages.py`.
+- Fixed `strict=True` parameter type check ordering in `src/verirl/verifiers/tool_use.py` so mismatched JSON types consistently report `wrong_arg_type`.
+
 ## [1.0.0] - 2026-12-30
 
 ### Added
