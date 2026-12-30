@@ -1096,7 +1096,10 @@ def run_grpo_job(
 
     tokenizer = _load_tokenizer(model_name)
     base_model = _load_base_model(model_name, bf16=bf16)
-    peft_model, ref_mgr = setup_dual_adapter_policy(base_model, str(sft_checkpoint_dir))
+    peft_model = PeftModel.from_pretrained(
+        base_model, str(sft_checkpoint_dir), is_trainable=True
+    )
+    ref_mgr = setup_dual_adapter_policy(peft_model, delete_source_adapter=True)
     peft_model.enable_input_require_grads()
     peft_model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
 
