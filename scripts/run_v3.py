@@ -161,7 +161,15 @@ def _load_tokenizer(model_name: str) -> Any:
 
 
 def _load_base_model(model_name: str, *, bf16: bool = True) -> Any:
-    attn_impl = recommended_hf_attn_implementation(True, "math")
+    det_cfg = DeterminismConfig(
+        enabled=True,
+        strict_algorithms=True,
+        warn_only=False,
+        attention_backend="math",
+        precision="bf16" if bf16 else "fp32",
+        separate_rollout_rng=True,
+    )
+    attn_impl = recommended_hf_attn_implementation(det_cfg)
     kwargs: dict[str, Any] = {
         "local_files_only": True,
         "dtype": torch.bfloat16 if bf16 else torch.float32,
