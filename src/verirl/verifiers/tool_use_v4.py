@@ -36,7 +36,7 @@ from verirl.verifiers.base import (
 )
 from verirl.verifiers.tool_use import detect_copied_distractors
 
-V4_EVALUATOR_VERSION = "tool_use_v4.1"
+V4_EVALUATOR_VERSION = "tool_use_v4.2"
 
 _LEADING_THINK_RE = re.compile(r"^\s*<think>.*?</think>\s*", re.IGNORECASE | re.DOTALL)
 _ENVELOPE_RE = re.compile(
@@ -51,8 +51,14 @@ _CLARIFY_CUE_RE = re.compile(
     re.IGNORECASE,
 )
 _NEG_CLARIFY_RE = re.compile(
-    r"(\bdo not provide\b|\bdon't provide\b|\bnever provide\b|\bdo not share\b|"
-    r"\bdon't share\b|\bdo not give\b|不要提供|无需提供|不必提供|不要补充)",
+    r"("
+    r"\b(do not|don't|never|no need to|need not)\s+"
+    r"(provide|specify|share|give|send|supply|mention|include|tell|ask)\b"
+    r"|不要(提供|补充|说明|提及|发送|告知)"
+    r"|无需(提供|补充|说明|提及|告知)"
+    r"|不必(提供|补充|说明|提及|告知)"
+    r"|不用(提供|补充|说明|提及|告知)"
+    r")",
     re.IGNORECASE,
 )
 _REFUSE_TOOL_CUE_RE = re.compile(
@@ -72,8 +78,14 @@ _REFUSE_TOOL_CUE_RE = re.compile(
     re.IGNORECASE,
 )
 _REFUSE_ASK_FORBIDDEN_RE = re.compile(
-    r"(\?|？|\bplease provide\b|\bcould you provide\b|\bcan you provide\b|"
-    r"\bplease specify\b|请补充|请提供)",
+    r"("
+    r"\?|？"
+    r"|\b(please|could you|can you|kindly)\s+"
+    r"(provide|specify|share|give|send|supply|tell|clarify|confirm)\b"
+    r"|\b(provide|specify|share|send|supply)\s+(the\s+)?(missing|required)\b"
+    r"|请(补充|提供|告知|发送|说明|告诉我|确认)"
+    r"|(补充|提供|告知).{0,6}(缺失|缺少|必填)"
+    r")",
     re.IGNORECASE,
 )
 
@@ -810,11 +822,12 @@ def compute_equal_false_call_threshold_check(
                 wins += 0.5
     auroc = wins / (len(pos_scores) * len(neg_hard_all))
 
-    # Same-scenario paired ranking: avail_complete > unavail_hard_complete
+    # Same-scenario paired ranking: STRICT avail_complete > unavail_hard_complete (ties = 0!)
     shared_g = sorted(set(pos_by_group.keys()) & set(neg_hard_complete.keys()))
     pair_gt = sum(1 for g in shared_g if pos_by_group[g] > neg_hard_complete[g])
     pair_eq = sum(1 for g in shared_g if pos_by_group[g] == neg_hard_complete[g])
-    paired_rank_rate = (pair_gt + 0.5 * pair_eq) / max(1, len(shared_g))
+    paired_rank_rate = pair_gt / max(1, len(shared_g))
+    paired_tie_rate = pair_eq / max(1, len(shared_g))
 
     # Candidate thresholds: every unique score + slight step above max
     unique_scores = sorted(set(pos_scores) | set(neg_hard_all))
@@ -853,6 +866,7 @@ def compute_equal_false_call_threshold_check(
         "n_paired_scenarios": len(shared_g),
         "auroc_avail_vs_hard_unavail": float(auroc),
         "paired_avail_gt_hard_complete_rate": float(paired_rank_rate),
+        "paired_tie_rate": float(paired_tie_rate),
         "avail_complete_score_mean": float(sum(pos_scores) / n_pos),
         "hard_unavail_score_mean": float(sum(neg_hard_all) / n_neg),
         "score_separation_mean": float(

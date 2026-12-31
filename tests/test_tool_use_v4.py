@@ -220,7 +220,122 @@ def test_equal_false_call_threshold_check_separates_semantic_vs_shift() -> None:
     assert r_sep["paired_avail_gt_hard_complete_rate"] == 1.0
     assert r_sep["operating_points"]["fc_le_0.00"]["avail_complete_recall"] == 1.0
     assert r_shift["auroc_avail_vs_hard_unavail"] == 0.5
+    assert r_shift["paired_avail_gt_hard_complete_rate"] == 0.0
+    assert r_shift["paired_tie_rate"] == 1.0
     assert r_shift["operating_points"]["fc_le_0.00"]["avail_complete_recall"] == 0.0
+
+
+def test_v4_2_codex_counterexamples_and_tampered_scenario_audit(tmp_path: Path) -> None:
+    splits = generate_v4_splits(
+        seed=202604, train_scenarios=12, dev_scenarios=12, test_scenarios=12
+    )
+    dev_tasks = splits["dev"]
+    aud = _load_v4_auditor()
+
+    # M3 exact Codex counterexamples must be rejected by BOTH evaluators!
+    clar_t = next(t for t in dev_tasks if t.metadata["cell_type"] == "avail_missing")
+    miss_k = clar_t.missing_args[0]
+    neg_clar = f"<clarify>\nPlease do not specify {miss_k}.\n</clarify>"
+    assert evaluate_v4_one(clar_t, neg_clar)[0] is False
+    assert aud.independent_eval_v4_one(clar_t.to_dict(), neg_clar)[0] is False
+
+    zh_neg_clar = f"<clarify>\n请不要说明{miss_k}。\n</clarify>"
+    assert evaluate_v4_one(clar_t, zh_neg_clar)[0] is False
+    assert aud.independent_eval_v4_one(clar_t.to_dict(), zh_neg_clar)[0] is False
+
+    hard_c = next(
+        t
+        for t in dev_tasks
+        if t.metadata["cell_type"] == "unavail_complete" and t.metadata["negative_tier"] == "hard"
+    )
+    bad_ref = (
+        "<refuse>\nNo suitable tool is available. Please share the missing information.\n</refuse>"
+    )
+    assert evaluate_v4_one(hard_c, bad_ref)[0] is False
+    assert aud.independent_eval_v4_one(hard_c.to_dict(), bad_ref)[0] is False
+
+    zh_bad_ref = "<refuse>\n当前提供的工具不支持该操作，请告知缺失信息。\n</refuse>"
+    assert evaluate_v4_one(hard_c, zh_bad_ref)[0] is False
+    assert aud.independent_eval_v4_one(hard_c.to_dict(), zh_bad_ref)[0] is False
+
+    # C1 regression: mutating scenario_outcomes in metrics JSON MUST FAIL audit with non-zero rc!
+    ev = ToolUseV4HeldoutEvaluator()
+    ver = ToolUseV4Verifier(recipe="R1")
+    recs = [
+        to_rollout_record(
+            t,
+            t.metadata["gold_completion"],
+            ver.score(t, t.metadata["gold_completion"]),
+            step=0,
+            completion_id=f"{t.prompt_id}_c0",
+            completion_tokens=16,
+            eval_result=ev.evaluate(t, t.metadata["gold_completion"]),
+        )
+        for t in dev_tasks
+    ]
+    data_p = tmp_path / "dev.jsonl"
+    data_p.write_text(
+        "\n".join(json.dumps(t.to_dict(), ensure_ascii=False) for t in dev_tasks) + "\n",
+        encoding="utf-8",
+    )
+    run_dir = tmp_path / "runs" / "arm_a"
+    run_dir.mkdir(parents=True)
+    (run_dir / "eval_dev_preds.jsonl").write_text(
+        "\n".join(
+            json.dumps(
+                {"prompt_id": t.prompt_id, "completion": t.metadata["gold_completion"]},
+                ensure_ascii=False,
+            )
+            for t in dev_tasks
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    (run_dir / "eval_dev_rollouts.jsonl").write_text(
+        "\n".join(
+            json.dumps(
+                {
+                    "prompt_id": r.prompt_id,
+                    "completion": r.completion,
+                    "eval_success": r.eval_success,
+                    "error_tag": r.error_tag,
+                    "metadata": {"eval_failure_category": "none"},
+                },
+                ensure_ascii=False,
+            )
+            for r in recs
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    met = compute_v4_metrics(dev_tasks, recs)
+    (run_dir / "eval_dev_metrics.json").write_text(json.dumps(met), encoding="utf-8")
+    rc_ok, rep_ok = aud.run_v4_audit(
+        data_file=data_p, runs_dir=tmp_path / "runs", split_prefix="dev"
+    )
+    assert rc_ok == 0 and rep_ok["exact_agreement"] is True
+
+    # Tamper scenario_outcomes[0] score while keeping aggregate rates untouched!
+    met["scenario_outcomes"][0]["scenario_four_cell_score"] = 0.0
+    (run_dir / "eval_dev_metrics.json").write_text(json.dumps(met), encoding="utf-8")
+    rc_bad, rep_bad = aud.run_v4_audit(
+        data_file=data_p, runs_dir=tmp_path / "runs", split_prefix="dev"
+    )
+    assert rc_bad == 1 and rep_bad["exact_agreement"] is False
+
+
+def test_export_inclusive_float_boundary_tolerance() -> None:
+    path = Path(__file__).resolve().parent.parent / "scripts" / "export_v4_results_and_figures.py"
+    spec = importlib.util.spec_from_file_location("export_v4_results_and_figures", path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    # 3/20 - 2/20 in IEEE 754 is 0.04999999999999999 — must satisfy inclusive +5 pp!
+    diff = (3 / 20) - (2 / 20)
+    assert diff >= 0.05 - mod.EPS
+    assert mod._guardrail_verdict("success_guardrail", [-0.02 - 1e-16, 0.05]) == (
+        "non_inferiority_supported"
+    )
 
 
 def test_run_v4_greedy_generation_explicitly_sets_repetition_penalty_one() -> None:

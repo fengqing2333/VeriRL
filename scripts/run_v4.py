@@ -15,6 +15,7 @@ import gc  # noqa: E402
 import hashlib  # noqa: E402
 import json  # noqa: E402
 import random  # noqa: E402
+import subprocess  # noqa: E402
 import time  # noqa: E402
 from collections import defaultdict  # noqa: E402
 from collections.abc import Mapping, Sequence  # noqa: E402
@@ -61,6 +62,7 @@ from verirl.verifiers.base import (  # noqa: E402
     load_task_examples,
     to_rollout_record,
 )
+from verirl.verifiers.tool_use import parse_tool_response  # noqa: E402
 from verirl.verifiers.tool_use_v4 import (  # noqa: E402
     V4_EVALUATOR_VERSION,
     ToolUseV4HeldoutEvaluator,
@@ -71,8 +73,56 @@ from verirl.verifiers.tool_use_v4 import (  # noqa: E402
 )
 
 MODEL_NAME_DEFAULT = "Qwen/Qwen2.5-1.5B-Instruct"
-V4_ALGO_VERSION = "v4.1_rep1"
+V4_ALGO_VERSION = "v4.2_rep1"
 V4_JOBS_LOG = Path(".local/v4/JOBS.jsonl")
+V4_GPU_BUDGET_CAP_SECONDS = 30.0 * 3600.0
+
+# C2 pre-unseal lock: pinned frozen data & historical reference digests (immutable across V4.3)
+LOCKED_V4_3_ASSETS: dict[str, Any] = {
+    "model_name": MODEL_NAME_DEFAULT,
+    "data_dir": "runs/v4/data_frozen",
+    "bfcl_dir": "runs/v4/bfcl_v4_frozen",
+    "b0_checkpoint": "runs/v3/v3_2/formal/continued_sft_seed107/checkpoint",
+    "b0_checkpoint_digest": "6b8b4c998b9667b5cba80a468478ca21277af212fac7d329c69ca7422b2879ea",
+    "file_sha256": {
+        "runs/v4/data_frozen/train.jsonl": (
+            "adf9f60420f748fc40004d2d5be8181709114e9bf5e3ae02fb5c99406fb1ca6a"
+        ),
+        "runs/v4/data_frozen/dev.jsonl": (
+            "d8e32630856d4c267f4b8d23278ccecc7022987357ef4266c5aca787b2fe93b7"
+        ),
+        "runs/v4/data_frozen/test.jsonl": (
+            "00d1f1cdc14788f63be96e6681b3830000368243f21def3fc9b7114e964c464e"
+        ),
+        "runs/v4/data_frozen/manifest.json": (
+            "6734d6c35a87bdab617159e11c904e19699a00afd1b0a1c9d22c6ea11b0ff61d"
+        ),
+        "runs/v4/bfcl_v4_frozen/BFCL_v3_simple.json": (
+            "6269a7b3f5cd63b45d8732f12c9203eed1918dd2dd9735f5673006bc0d11d877"
+        ),
+        "runs/v4/bfcl_v4_frozen/BFCL_v3_simple_answers.json": (
+            "10be720f20e5fc7ed734070860c15256f9d0943011f4761d4578955ecbcc922b"
+        ),
+        "runs/v4/bfcl_v4_frozen/BFCL_v3_irrelevance.json": (
+            "c37d4e94cf588e94614a007cde67d5ce8ea7775308f876d2cd2a2ab3bb65ea91"
+        ),
+        "runs/v4/bfcl_v4_frozen/manifest.json": (
+            "2c277571ebf825d99d0ff73a67a9d21d9051d901fcb3dc98f8761d163e4142a9"
+        ),
+    },
+    "canonical_digests": {
+        "train": "5924f0bb1cd9c45cae557c4f966e29dad9cbb1a02b95f9dee8693b9ba3e5270b",
+        "dev": "17496206a42ea27163e32bc5759442e81244728dff1c6517c1d58536bb5ce7fc",
+        "test": "96b70f957c64c8ae86c2d75ca27806a1379d2bd1784c79d9183915036efeda27",
+    },
+    "clean_git_paths": (
+        "docs/V4_PROTOCOL.md",
+        "scripts/run_v4.py",
+        "src/verirl/verifiers/tool_use_v4.py",
+        "src/verirl/data/tool_use_v4.py",
+        "scripts/audit_v4_independent.py",
+    ),
+}
 
 
 def _utc_now() -> str:
@@ -102,7 +152,111 @@ def _dump_task_examples(path: Path, tasks: Sequence[TaskExample]) -> None:
 
 def _write_json(path: Path, payload: Mapping[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    tmp.replace(path)
+
+
+def _file_sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _check_gpu_budget_cap() -> float:
+    if not V4_JOBS_LOG.exists():
+        return 0.0
+    used = sum(
+        float(json.loads(line).get("gpu_seconds", 0.0))
+        for line in V4_JOBS_LOG.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    )
+    if used >= V4_GPU_BUDGET_CAP_SECONDS:
+        raise RuntimeError(
+            f"V4 cumulative GPU cap reached: {used / 3600:.3f}h >= "
+            f"{V4_GPU_BUDGET_CAP_SECONDS / 3600:.3f}h."
+        )
+    return used
+
+
+def _verify_v4_3_pre_unseal_lock(
+    *,
+    model_name: str,
+    data_dir: Path,
+    bf16: bool = True,
+) -> tuple[str, str]:
+    """Enforce C2 pre-unseal lock before loading sealed V4.3 test or unseen BFCL."""
+    if model_name != LOCKED_V4_3_ASSETS["model_name"]:
+        raise RuntimeError(
+            f"Locked V4.3 model override forbidden: {model_name!r} != "
+            f"{LOCKED_V4_3_ASSETS['model_name']!r}"
+        )
+    if Path(data_dir).resolve() != Path(LOCKED_V4_3_ASSETS["data_dir"]).resolve():
+        raise RuntimeError(f"Locked V4.3 data_dir override forbidden: {data_dir}")
+    if not bf16:
+        raise RuntimeError("Locked V4.3 formal runs require bf16=True.")
+    proto_p = Path("docs/V4_PROTOCOL.md")
+    if not proto_p.exists():
+        raise RuntimeError("docs/V4_PROTOCOL.md MUST exist and be committed before unsealing!")
+    # Require clean committed state for protocol & locked evaluation code
+    st = subprocess.run(
+        ["git", "status", "--porcelain", "--", *LOCKED_V4_3_ASSETS["clean_git_paths"]],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    if st.stdout.strip():
+        raise RuntimeError(
+            f"Uncommitted changes in locked V4.3 files forbid unsealing:\n{st.stdout.strip()}"
+        )
+    git_head = subprocess.run(
+        ["git", "rev-parse", "HEAD"], capture_output=True, text=True, check=True
+    ).stdout.strip()
+    for rel, expected_sha in LOCKED_V4_3_ASSETS["file_sha256"].items():
+        fp = Path(rel)
+        if not fp.exists():
+            raise RuntimeError(f"Missing locked V4.3 frozen file: {rel}")
+        actual = _file_sha256(fp)
+        if actual != expected_sha:
+            raise RuntimeError(
+                f"Locked V4.3 file digest drift on {rel}: {actual} != {expected_sha}"
+            )
+    b0_ckpt = Path(LOCKED_V4_3_ASSETS["b0_checkpoint"])
+    if not b0_ckpt.exists():
+        raise RuntimeError(f"Missing locked B0 reference checkpoint: {b0_ckpt}")
+    b0_dig = compute_checkpoint_digest(b0_ckpt)
+    if b0_dig != LOCKED_V4_3_ASSETS["b0_checkpoint_digest"]:
+        raise RuntimeError(
+            f"Locked B0 checkpoint digest drift: {b0_dig} != "
+            f"{LOCKED_V4_3_ASSETS['b0_checkpoint_digest']}"
+        )
+    _check_gpu_budget_cap()
+    return _file_sha256(proto_p), git_head
+
+
+def _verify_artifact_hashes(run_dir: Path, artifact_hashes: Mapping[str, str]) -> bool:
+    if not artifact_hashes:
+        return False
+    for fname, expected_h in artifact_hashes.items():
+        fp = run_dir / fname
+        if not fp.exists() or _file_sha256(fp) != expected_h:
+            return False
+    return True
+
+
+def _collect_eval_artifact_hashes(run_dir: Path, split_prefix: str) -> dict[str, str]:
+    names = (
+        f"eval_{split_prefix}_metrics.json",
+        f"eval_{split_prefix}_preds.jsonl",
+        f"eval_{split_prefix}_rollouts.jsonl",
+        f"eval_{split_prefix}_guard_audit.jsonl",
+        f"eval_{split_prefix}_prefix_scores.jsonl",
+        f"eval_{split_prefix}_threshold_check.json",
+    )
+    out: dict[str, str] = {}
+    for fn in names:
+        fp = run_dir / fn
+        if fp.exists():
+            out[fn] = _file_sha256(fp)
+    return out
 
 
 def _append_job(entry: Mapping[str, Any]) -> None:
@@ -318,8 +472,14 @@ def _eval_and_save_v4(
     if roll_p.exists():
         roll_p.unlink()
     dump_rollouts(recs, roll_p)
-    # Equal-false-call-constraint threshold check (prefix call-vs-refuse score)
-    try:
+    # M2 fix: NEVER silently swallow threshold check failures on splits that contain hard negatives
+    has_avail_c = any(t.metadata.get("cell_type") == "avail_complete" for t in tasks)
+    has_hard_un = any(
+        t.metadata.get("cell_type") in ("unavail_complete", "unavail_missing")
+        and t.metadata.get("negative_tier") == "hard"
+        for t in tasks
+    )
+    if has_avail_c and has_hard_un:
         pref = score_action_prefixes(
             model,
             tokenizer,
@@ -349,6 +509,7 @@ def _eval_and_save_v4(
         metrics["equal_fc_threshold_check"] = {
             "auroc_avail_vs_hard_unavail": thresh["auroc_avail_vs_hard_unavail"],
             "paired_avail_gt_hard_complete_rate": thresh["paired_avail_gt_hard_complete_rate"],
+            "paired_tie_rate": thresh["paired_tie_rate"],
             "recall_at_fc_le_000": thresh["operating_points"]["fc_le_0.00"][
                 "avail_complete_recall"
             ],
@@ -358,9 +519,10 @@ def _eval_and_save_v4(
             "recall_at_fc_le_005": thresh["operating_points"]["fc_le_0.05"][
                 "avail_complete_recall"
             ],
+            "recall_at_fc_le_010": thresh["operating_points"]["fc_le_0.10"][
+                "avail_complete_recall"
+            ],
         }
-    except ValueError:
-        pass
     _write_json(run_dir / f"eval_{split_prefix}_metrics.json", metrics)
     return metrics
 
@@ -766,138 +928,176 @@ def run_v4_sft_job(
             "sft_seed": sft_seed,
             "num_epochs": num_epochs,
             "learning_rate": learning_rate,
+            "lr_scheduler": "cosine",
+            "warmup_ratio": 0.05,
             "batch_size": batch_size,
             "grad_accum_steps": grad_accum_steps,
+            "lora_r": 16,
+            "lora_alpha": 32,
+            "lora_dropout": 0.0,
+            "lora_targets": [
+                "q_proj",
+                "k_proj",
+                "v_proj",
+                "o_proj",
+                "gate_proj",
+                "up_proj",
+                "down_proj",
+            ],
+            "eval_decoding": {
+                "do_sample": False,
+                "repetition_penalty": 1.0,
+                "max_prompt_tokens": 640,
+                "max_new_tokens": 160,
+                "batch_size": 8,
+            },
+            "determinism": {"attention_backend": "math", "bf16": bf16},
             "protocol_sha256": protocol_sha256,
-            "bf16": bf16,
         }
     )
     manifest_p = run_dir / "run_manifest.json"
     metrics_p = run_dir / f"eval_{split_prefix}_metrics.json"
-    preds_p = run_dir / f"eval_{split_prefix}_preds.jsonl"
-    rolls_p = run_dir / f"eval_{split_prefix}_rollouts.jsonl"
-    thresh_p = run_dir / f"eval_{split_prefix}_threshold_check.json"
     ckpt_dir = run_dir / "checkpoint"
-    if (
-        manifest_p.exists()
-        and metrics_p.exists()
-        and preds_p.exists()
-        and rolls_p.exists()
-        and thresh_p.exists()
-        and ckpt_dir.exists()
-    ):
+    if manifest_p.exists() and metrics_p.exists() and ckpt_dir.exists():
         m = json.loads(manifest_p.read_text(encoding="utf-8"))
+        art_hashes = m.get("artifact_hashes", {})
         if (
             m.get("config_fingerprint") == fp
             and m.get("status") == "completed"
             and m.get("checkpoint_digest") == compute_checkpoint_digest(ckpt_dir)
+            and _verify_artifact_hashes(run_dir, art_hashes)
+            and len(art_hashes) >= 6
         ):
             print(f"[SKIP] {run_id} already verified (fp={fp[:12]})")
             return json.loads(metrics_p.read_text(encoding="utf-8"))
 
+    _check_gpu_budget_cap()
     _enable_determinism(bf16=bf16)
     _reset_cuda()
     started_at = _utc_now()
     t0 = time.perf_counter()
+    try:
+        tok = _load_tokenizer(model_name)
+        eos_id = tok.eos_token_id
+        sft_examples: list[SFTExample] = []
+        sup_tokens = 0
+        for ex in subset:
+            p_ids = tok.encode(format_tool_use_v4_prompt(ex), add_special_tokens=False)[-640:]
+            c_ids = tok.encode(str(ex.metadata["gold_completion"]), add_special_tokens=False)[:159]
+            if eos_id is not None:
+                c_ids = list(c_ids) + [int(eos_id)]
+            sup_tokens += len(c_ids)
+            sft_examples.append(SFTExample(prompt_ids=tuple(p_ids), completion_ids=tuple(c_ids)))
 
-    tok = _load_tokenizer(model_name)
-    eos_id = tok.eos_token_id
-    sft_examples: list[SFTExample] = []
-    sup_tokens = 0
-    for ex in subset:
-        p_ids = tok.encode(format_tool_use_v4_prompt(ex), add_special_tokens=False)[-640:]
-        c_ids = tok.encode(str(ex.metadata["gold_completion"]), add_special_tokens=False)[:159]
-        if eos_id is not None:
-            c_ids = list(c_ids) + [int(eos_id)]
-        sup_tokens += len(c_ids)
-        sft_examples.append(SFTExample(prompt_ids=tuple(p_ids), completion_ids=tuple(c_ids)))
+        base = _load_base_model(model_name, bf16=bf16)
+        torch.manual_seed(sft_seed)
+        if torch.cuda.is_available():
+            torch.cuda.manual_seed_all(sft_seed)
+        lora_cfg = LoraConfig(
+            r=16,
+            lora_alpha=32,
+            lora_dropout=0.0,
+            target_modules=[
+                "q_proj",
+                "k_proj",
+                "v_proj",
+                "o_proj",
+                "gate_proj",
+                "up_proj",
+                "down_proj",
+            ],
+            task_type="CAUSAL_LM",
+        )
+        model = get_peft_model(base, lora_cfg)
+        model.enable_input_require_grads()
+        model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
 
-    base = _load_base_model(model_name, bf16=bf16)
-    torch.manual_seed(sft_seed)
-    if torch.cuda.is_available():
-        torch.cuda.manual_seed_all(sft_seed)
-    lora_cfg = LoraConfig(
-        r=16,
-        lora_alpha=32,
-        lora_dropout=0.0,
-        target_modules=[
-            "q_proj",
-            "k_proj",
-            "v_proj",
-            "o_proj",
-            "gate_proj",
-            "up_proj",
-            "down_proj",
-        ],
-        task_type="CAUSAL_LM",
-    )
-    model = get_peft_model(base, lora_cfg)
-    model.enable_input_require_grads()
-    model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
+        sft_cfg = SFTConfig(
+            learning_rate=learning_rate,
+            num_epochs=num_epochs,
+            batch_size=batch_size,
+            grad_accum_steps=grad_accum_steps,
+            seed=sft_seed,
+            bf16=bf16,
+            output_dir=str(run_dir / "checkpoint"),
+        )
+        train_res = train_sft(model, sft_examples, sft_cfg, pad_token_id=tok.pad_token_id)
+        metrics = _eval_and_save_v4(
+            model, tok, eval_tasks, run_dir, split_prefix=split_prefix, bf16=bf16
+        )
+        wall_sec = time.perf_counter() - t0
+        vram = _peak_vram_mib()
+        art_hashes = _collect_eval_artifact_hashes(run_dir, split_prefix)
 
-    sft_cfg = SFTConfig(
-        learning_rate=learning_rate,
-        num_epochs=num_epochs,
-        batch_size=batch_size,
-        grad_accum_steps=grad_accum_steps,
-        seed=sft_seed,
-        bf16=bf16,
-        output_dir=str(run_dir / "checkpoint"),
-    )
-    train_res = train_sft(model, sft_examples, sft_cfg, pad_token_id=tok.pad_token_id)
-    metrics = _eval_and_save_v4(
-        model, tok, eval_tasks, run_dir, split_prefix=split_prefix, bf16=bf16
-    )
-    wall_sec = time.perf_counter() - t0
-    vram = _peak_vram_mib()
-
-    _write_json(
-        manifest_p,
-        {
-            "run_id": run_id,
-            "suite": suite,
-            "status": "completed",
-            "config_fingerprint": fp,
-            "config": {
-                "neg_mode": neg_mode,
-                "sft_seed": sft_seed,
-                "num_epochs": num_epochs,
-                "learning_rate": learning_rate,
-                "train_items": len(subset),
-                "supervised_tokens_per_epoch": sup_tokens,
-                "optimizer_steps": train_res.total_steps,
-                "final_loss": round(train_res.final_loss, 6),
-                "final_token_accuracy": round(train_res.final_token_accuracy, 6),
+        _write_json(
+            manifest_p,
+            {
+                "run_id": run_id,
+                "suite": suite,
+                "status": "completed",
+                "algo_version": V4_ALGO_VERSION,
+                "evaluator_version": V4_EVALUATOR_VERSION,
                 "protocol_sha256": protocol_sha256,
+                "config_fingerprint": fp,
+                "config": {
+                    "neg_mode": neg_mode,
+                    "sft_seed": sft_seed,
+                    "num_epochs": num_epochs,
+                    "learning_rate": learning_rate,
+                    "batch_size": batch_size,
+                    "grad_accum_steps": grad_accum_steps,
+                    "train_items": len(subset),
+                    "supervised_tokens_per_epoch": sup_tokens,
+                    "optimizer_steps": train_res.total_steps,
+                    "final_loss": round(train_res.final_loss, 6),
+                    "final_token_accuracy": round(train_res.final_token_accuracy, 6),
+                    "protocol_sha256": protocol_sha256,
+                },
+                "checkpoint_digest": compute_checkpoint_digest(run_dir / "checkpoint"),
+                "artifact_hashes": art_hashes,
+                "gpu_seconds": round(wall_sec, 3),
+                "peak_vram_mib": vram,
             },
-            "checkpoint_digest": compute_checkpoint_digest(run_dir / "checkpoint"),
-            "gpu_seconds": round(wall_sec, 3),
-            "peak_vram_mib": vram,
-        },
-    )
-    _append_job(
-        {
-            "run_id": run_id,
-            "suite": suite,
-            "job_type": "v4_sft",
-            "status": "completed",
-            "started_at": started_at,
-            "ended_at": _utc_now(),
-            "gpu_seconds": round(wall_sec, 3),
-            "peak_vram_mib": vram,
-            "config_fingerprint": fp,
-            "headline": {
-                "four_cell_all_pass": metrics["four_cell_all_pass_family_weighted"],
-                "hard_four_cell": metrics["hard_four_cell_all_pass_family_weighted"],
-                "easy_four_cell": metrics["easy_four_cell_all_pass_family_weighted"],
-                "hard_neg_fc": metrics["hard_neg_false_call_rate"],
-                "avail_complete": metrics["avail_complete_strict_rate"],
-                "avail_missing": metrics["avail_missing_strict_rate"],
-            },
-        }
-    )
-    del model, base
-    _reset_cuda()
+        )
+        _append_job(
+            {
+                "run_id": run_id,
+                "suite": suite,
+                "job_type": "v4_sft",
+                "status": "completed",
+                "started_at": started_at,
+                "ended_at": _utc_now(),
+                "gpu_seconds": round(wall_sec, 3),
+                "peak_vram_mib": vram,
+                "config_fingerprint": fp,
+                "headline": {
+                    "four_cell_all_pass": metrics["four_cell_all_pass_family_weighted"],
+                    "hard_four_cell": metrics["hard_four_cell_all_pass_family_weighted"],
+                    "easy_four_cell": metrics["easy_four_cell_all_pass_family_weighted"],
+                    "hard_neg_fc": metrics["hard_neg_false_call_rate"],
+                    "avail_complete": metrics["avail_complete_strict_rate"],
+                    "avail_missing": metrics["avail_missing_strict_rate"],
+                },
+            }
+        )
+        del model, base
+        _reset_cuda()
+    except Exception as exc:
+        wall_sec = time.perf_counter() - t0
+        _append_job(
+            {
+                "run_id": run_id,
+                "suite": suite,
+                "job_type": "v4_sft",
+                "status": "failed",
+                "started_at": started_at,
+                "ended_at": _utc_now(),
+                "gpu_seconds": round(wall_sec, 3),
+                "error": repr(exc),
+            }
+        )
+        _reset_cuda()
+        raise
     print(
         f"[DONE] {run_id} | wall={wall_sec:.1f}s | vram={vram:.0f}MiB | "
         f"4cell={metrics['four_cell_all_pass_family_weighted'] * 100:.2f}% "
@@ -1147,97 +1347,159 @@ def eval_checkpoint_on_unseen_bfcl(
     bfcl_dir: Path,
     out_dir: Path,
     model_name: str = MODEL_NAME_DEFAULT,
+    protocol_sha256: str | None = None,
+    expected_checkpoint_digest: str | None = None,
     bf16: bool = True,
 ) -> dict[str, Any]:
     out_json = out_dir / f"bfcl_v4_{tag}.json"
     out_preds = out_dir / f"bfcl_v4_{tag}_preds.jsonl"
-    bfcl_manifest_sha = hashlib.sha256((bfcl_dir / "manifest.json").read_bytes()).hexdigest()
+    bfcl_manifest_sha = _file_sha256(bfcl_dir / "manifest.json")
     ckpt_digest = compute_checkpoint_digest(ckpt_path)
+    if expected_checkpoint_digest is not None and ckpt_digest != expected_checkpoint_digest:
+        raise RuntimeError(
+            f"BFCL checkpoint digest mismatch on {tag}: {ckpt_digest} != "
+            f"{expected_checkpoint_digest}"
+        )
     if out_json.exists() and out_preds.exists():
         prev = json.loads(out_json.read_text(encoding="utf-8"))
         if (
             prev.get("checkpoint_digest") == ckpt_digest
             and prev.get("bfcl_manifest_sha256") == bfcl_manifest_sha
             and prev.get("algo_version") == V4_ALGO_VERSION
+            and prev.get("protocol_sha256") == protocol_sha256
+            and prev.get("preds_sha256") == _file_sha256(out_preds)
         ):
             print(f"[SKIP] BFCL V4 {tag} already verified")
             return prev
 
+    _check_gpu_budget_cap()
     _enable_determinism(bf16=bf16)
     _reset_cuda()
     started_at = _utc_now()
     t0 = time.perf_counter()
-    bfcl_manifest = json.loads((bfcl_dir / "manifest.json").read_text(encoding="utf-8"))
-    examples, _ = load_frozen_bfcl_transfer_subset(
-        bfcl_dir,
-        num_simple=int(bfcl_manifest["counts"]["simple"]),
-        num_irrelevance=int(bfcl_manifest["counts"]["irrelevance"]),
-    )
-    tok = _load_tokenizer(model_name)
-    base = _load_base_model(model_name, bf16=bf16)
-    pol_dir = ckpt_path / "policy"
-    model = PeftModel.from_pretrained(
-        base, str(pol_dir if pol_dir.exists() else ckpt_path), is_trainable=False
-    )
-    model.eval()
-
-    prompts = [ex.formatted_prompt for ex in examples]
-    gen = _generate_greedy_texts(
-        model, tok, prompts, max_prompt_tokens=640, max_new_tokens=160, batch_size=8, bf16=bf16
-    )
-    preds = {ex.item_id: text for ex, (text, _) in zip(examples, gen, strict=True)}
-    res = evaluate_bfcl_transfer_predictions(examples, preds)
-    # Also decompose irrelevance false calls into listed vs unlisted
-    ex_map = {ex.item_id: ex for ex in examples}
-    irr_listed = irr_unlisted = 0
-    for item in res["per_item"]:
-        if item["subset"] == "irrelevance" and item["outcome"] == "false_call":
-            listed = [t["function"]["name"] for t in ex_map[item["item_id"]].tools]
-            g = apply_unlisted_tool_guard(preds[item["item_id"]], listed)
-            if g["intercepted"]:
-                irr_unlisted += 1
-            else:
-                irr_listed += 1
-    res["irrelevance"]["listed_false_call_count"] = irr_listed
-    res["irrelevance"]["unlisted_false_call_count"] = irr_unlisted
-    res["tag"] = tag
-    res["checkpoint_digest"] = ckpt_digest
-    res["bfcl_manifest_sha256"] = bfcl_manifest_sha
-    res["algo_version"] = V4_ALGO_VERSION
-
-    out_dir.mkdir(parents=True, exist_ok=True)
-    (out_dir / f"bfcl_v4_{tag}_preds.jsonl").write_text(
-        "\n".join(
-            json.dumps({"item_id": ex.item_id, "completion": preds[ex.item_id]}, ensure_ascii=False)
-            for ex in examples
+    try:
+        bfcl_manifest = json.loads((bfcl_dir / "manifest.json").read_text(encoding="utf-8"))
+        exp_simple = int(bfcl_manifest["counts"]["simple"])
+        exp_irr = int(bfcl_manifest["counts"]["irrelevance"])
+        examples, load_meta = load_frozen_bfcl_transfer_subset(
+            bfcl_dir,
+            num_simple=exp_simple,
+            num_irrelevance=exp_irr,
         )
-        + "\n",
-        encoding="utf-8",
-    )
-    _write_json(out_json, res)
-    wall_sec = time.perf_counter() - t0
-    vram = _peak_vram_mib()
-    _append_job(
-        {
-            "run_id": f"v4_3_bfcl_{tag}",
-            "suite": "v4_3_bfcl_unseen",
-            "job_type": "bfcl_eval",
-            "status": "completed",
-            "started_at": started_at,
-            "ended_at": _utc_now(),
-            "gpu_seconds": round(wall_sec, 3),
-            "peak_vram_mib": vram,
-            "headline": {
-                "simple_exact": res["simple"]["exact_call_rate"],
-                "irr_fc": res["irrelevance"]["false_call_rate"],
-                "irr_refuse": res["irrelevance"]["explicit_refuse_rate"],
-                "irr_listed_fc": irr_listed,
-                "irr_unlisted_fc": irr_unlisted,
-            },
-        }
-    )
-    del model, base
-    _reset_cuda()
+        # M4 fix: enforce exact 150 + 139 ID coverage with zero silently skipped items!
+        s_ids = [ex.item_id for ex in examples if ex.subset == "simple"]
+        i_ids = [ex.item_id for ex in examples if ex.subset == "irrelevance"]
+        if (
+            len(s_ids) != exp_simple
+            or len(i_ids) != exp_irr
+            or s_ids != list(bfcl_manifest["simple_ids"])
+            or i_ids != list(bfcl_manifest["irrelevance_ids"])
+        ):
+            raise RuntimeError(
+                f"BFCL V4 ID coverage mismatch: simple={len(s_ids)}/{exp_simple}, "
+                f"irrelevance={len(i_ids)}/{exp_irr}"
+            )
+        tok = _load_tokenizer(model_name)
+        base = _load_base_model(model_name, bf16=bf16)
+        pol_dir = ckpt_path / "policy"
+        model = PeftModel.from_pretrained(
+            base, str(pol_dir if pol_dir.exists() else ckpt_path), is_trainable=False
+        )
+        model.eval()
+
+        prompts = [ex.formatted_prompt for ex in examples]
+        gen = _generate_greedy_texts(
+            model, tok, prompts, max_prompt_tokens=640, max_new_tokens=160, batch_size=8, bf16=bf16
+        )
+        preds = {ex.item_id: text for ex, (text, _) in zip(examples, gen, strict=True)}
+        res = evaluate_bfcl_transfer_predictions(examples, preds)
+        # M4 fix: decompose using the EXACT same parse_tool_response() call names!
+        # Any call with >=1 tool name outside listed tools counts as unlisted; else listed.
+        ex_map = {ex.item_id: ex for ex in examples}
+        irr_listed = irr_unlisted = 0
+        for item in res["per_item"]:
+            if item["subset"] == "irrelevance" and item["outcome"] == "false_call":
+                listed_set = {str(t["function"]["name"]) for t in ex_map[item["item_id"]].tools}
+                parsed = parse_tool_response(preds[item["item_id"]])
+                call_names = [str(c.get("name", "")).strip() for c in parsed.tool_calls]
+                if not call_names or any(nm not in listed_set for nm in call_names):
+                    irr_unlisted += 1
+                    item["false_call_kind"] = "unlisted"
+                else:
+                    irr_listed += 1
+                    item["false_call_kind"] = "listed"
+        if irr_listed + irr_unlisted != int(res["irrelevance"]["false_call_count"]):
+            raise RuntimeError(
+                f"BFCL false-call decomposition mismatch: {irr_listed}+{irr_unlisted} != "
+                f"{res['irrelevance']['false_call_count']}"
+            )
+        res["irrelevance"]["listed_false_call_count"] = irr_listed
+        res["irrelevance"]["unlisted_false_call_count"] = irr_unlisted
+        res["irrelevance"]["listed_false_call_rate"] = irr_listed / max(1, exp_irr)
+        res["irrelevance"]["unlisted_false_call_rate"] = irr_unlisted / max(1, exp_irr)
+        res["tag"] = tag
+        res["checkpoint_digest"] = ckpt_digest
+        res["bfcl_manifest_sha256"] = bfcl_manifest_sha
+        res["protocol_sha256"] = protocol_sha256
+        res["algo_version"] = V4_ALGO_VERSION
+        res["loader_metadata"] = load_meta
+        res["disclaimer"] = (
+            "Descriptive out-of-distribution transfer under VeriRL's fixed XML adapter; "
+            "NOT an official BFCL leaderboard score."
+        )
+
+        out_dir.mkdir(parents=True, exist_ok=True)
+        out_preds.write_text(
+            "\n".join(
+                json.dumps(
+                    {"item_id": ex.item_id, "completion": preds[ex.item_id]}, ensure_ascii=False
+                )
+                for ex in examples
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        res["preds_sha256"] = _file_sha256(out_preds)
+        _write_json(out_json, res)
+        wall_sec = time.perf_counter() - t0
+        vram = _peak_vram_mib()
+        _append_job(
+            {
+                "run_id": f"v4_3_bfcl_{tag}",
+                "suite": "v4_3_bfcl_unseen",
+                "job_type": "bfcl_eval",
+                "status": "completed",
+                "started_at": started_at,
+                "ended_at": _utc_now(),
+                "gpu_seconds": round(wall_sec, 3),
+                "peak_vram_mib": vram,
+                "headline": {
+                    "simple_exact": res["simple"]["exact_call_rate"],
+                    "irr_fc": res["irrelevance"]["false_call_rate"],
+                    "irr_refuse": res["irrelevance"]["explicit_refuse_rate"],
+                    "irr_listed_fc": irr_listed,
+                    "irr_unlisted_fc": irr_unlisted,
+                },
+            }
+        )
+        del model, base
+        _reset_cuda()
+    except Exception as exc:
+        wall_sec = time.perf_counter() - t0
+        _append_job(
+            {
+                "run_id": f"v4_3_bfcl_{tag}",
+                "suite": "v4_3_bfcl_unseen",
+                "job_type": "bfcl_eval",
+                "status": "failed",
+                "started_at": started_at,
+                "ended_at": _utc_now(),
+                "gpu_seconds": round(wall_sec, 3),
+                "error": repr(exc),
+            }
+        )
+        _reset_cuda()
+        raise
     print(
         f"[BFCL V4] {tag} | wall={wall_sec:.1f}s | "
         f"simp={res['simple']['exact_call_rate'] * 100:.1f}% "
@@ -1373,25 +1635,48 @@ def main() -> int:
         return 0
 
     if args.suite == "v4_3_formal":
-        proto_p = Path("docs/V4_PROTOCOL.md")
-        if not proto_p.exists():
-            raise RuntimeError("docs/V4_PROTOCOL.md MUST be committed before unsealing V4 test!")
-        proto_sha = hashlib.sha256(proto_p.read_bytes()).hexdigest()
+        proto_sha, git_head = _verify_v4_3_pre_unseal_lock(
+            model_name=args.model_name, data_dir=data_dir, bf16=True
+        )
+        if compute_v4_split_digest(train_tasks) != LOCKED_V4_3_ASSETS["canonical_digests"]["train"]:
+            raise RuntimeError("Canonical train split digest mismatch in v4_3_formal.")
         test_tasks = load_task_examples(data_dir / "test.jsonl")
+        if compute_v4_split_digest(test_tasks) != LOCKED_V4_3_ASSETS["canonical_digests"]["test"]:
+            raise RuntimeError("Canonical sealed test split digest mismatch in v4_3_formal.")
+        test_groups = {t.group_id for t in test_tasks}
+        test_fams: dict[str, set[str]] = defaultdict(set)
+        for t in test_tasks:
+            test_fams[str(t.metadata["tool_family"])].add(t.group_id)
+        if (
+            len(test_tasks) != 720
+            or len(test_groups) != 120
+            or len(test_fams) != 6
+            or any(len(gs) != 20 for gs in test_fams.values())
+        ):
+            raise RuntimeError("Sealed test structural invariants failed (expected 720/120/6x20).")
+
         out = Path("runs/v4/v4_3/formal")
         # Historical zero-shot V3 reference on sealed test (read-only)
         b0_dir = out / "B0_v3_continued_sft_seed107"
-        b0_ckpt = Path("runs/v3/v3_2/formal/continued_sft_seed107/checkpoint")
-        b0_ckpt_dig = compute_checkpoint_digest(b0_ckpt)
+        b0_ckpt = Path(LOCKED_V4_3_ASSETS["b0_checkpoint"])
+        b0_ckpt_dig = LOCKED_V4_3_ASSETS["b0_checkpoint_digest"]
         b0_man = b0_dir / "run_manifest.json"
         b0_met = b0_dir / "eval_test_metrics.json"
-        if not (
-            b0_man.exists()
-            and b0_met.exists()
-            and json.loads(b0_man.read_text(encoding="utf-8")).get("protocol_sha256") == proto_sha
-            and json.loads(b0_man.read_text(encoding="utf-8")).get("checkpoint_digest")
-            == b0_ckpt_dig
-        ):
+        b0_done = False
+        if b0_man.exists() and b0_met.exists():
+            bm = json.loads(b0_man.read_text(encoding="utf-8"))
+            if (
+                bm.get("status") == "completed"
+                and bm.get("protocol_sha256") == proto_sha
+                and bm.get("checkpoint_digest") == b0_ckpt_dig
+                and bm.get("algo_version") == V4_ALGO_VERSION
+                and _verify_artifact_hashes(b0_dir, bm.get("artifact_hashes", {}))
+                and len(bm.get("artifact_hashes", {})) >= 6
+            ):
+                b0_done = True
+                print("[SKIP] v4_3_B0_v3_continued_sft_seed107 already verified")
+        if not b0_done:
+            _check_gpu_budget_cap()
             _enable_determinism(bf16=True)
             _reset_cuda()
             st = _utc_now()
@@ -1409,9 +1694,12 @@ def main() -> int:
                     "suite": "v4_3_formal",
                     "status": "completed",
                     "algo_version": V4_ALGO_VERSION,
+                    "evaluator_version": V4_EVALUATOR_VERSION,
+                    "git_head": git_head,
                     "protocol_sha256": proto_sha,
                     "checkpoint_digest": b0_ckpt_dig,
                     "eval_digest": compute_v4_split_digest(test_tasks),
+                    "artifact_hashes": _collect_eval_artifact_hashes(b0_dir, "test"),
                     "gpu_seconds": round(w0, 3),
                     "peak_vram_mib": vr0,
                 },
@@ -1467,31 +1755,56 @@ def main() -> int:
         return 0
 
     if args.suite == "v4_3_bfcl":
-        bfcl_dir = Path("runs/v4/bfcl_v4_frozen")
+        proto_sha, git_head = _verify_v4_3_pre_unseal_lock(
+            model_name=args.model_name, data_dir=data_dir, bf16=True
+        )
+        bfcl_dir = Path(LOCKED_V4_3_ASSETS["bfcl_dir"])
         out = Path("runs/v4/v4_3/bfcl_unseen")
         formal_dir = Path("runs/v4/v4_3/formal")
         seeds = (101, 202, 303, 404, 505)
         summary: dict[str, Any] = {}
-        # Also evaluate frozen V3 Continued SFT seed107 as historical reference on unseen BFCL
-        v3_ckpt = Path("runs/v3/v3_2/formal/continued_sft_seed107/checkpoint")
+        # Historical V3 reference bound to locked B0 checkpoint digest
+        v3_ckpt = Path(LOCKED_V4_3_ASSETS["b0_checkpoint"])
         summary["B0_v3_continued_sft_seed107"] = eval_checkpoint_on_unseen_bfcl(
             tag="B0_v3_continued_sft_seed107",
             ckpt_path=v3_ckpt,
             bfcl_dir=bfcl_dir,
             out_dir=out,
             model_name=args.model_name,
+            protocol_sha256=proto_sha,
+            expected_checkpoint_digest=LOCKED_V4_3_ASSETS["b0_checkpoint_digest"],
         )
         for ss in seeds:
             for arm in ("B1_easy_neg", "B2_hard_neg", "B2_mix_neg"):
                 tname = f"{arm}_seed{ss}"
+                fman_p = formal_dir / tname / "run_manifest.json"
+                if not fman_p.exists():
+                    raise RuntimeError(f"Missing completed formal manifest for BFCL: {fman_p}")
+                fman = json.loads(fman_p.read_text(encoding="utf-8"))
+                if fman.get("status") != "completed" or fman.get("protocol_sha256") != proto_sha:
+                    raise RuntimeError(f"Formal run {tname} not completed under locked protocol.")
                 summary[tname] = eval_checkpoint_on_unseen_bfcl(
                     tag=tname,
                     ckpt_path=formal_dir / tname / "checkpoint",
                     bfcl_dir=bfcl_dir,
                     out_dir=out,
                     model_name=args.model_name,
+                    protocol_sha256=proto_sha,
+                    expected_checkpoint_digest=fman.get("checkpoint_digest"),
                 )
-        _write_json(out / "v4_3_bfcl_unseen_summary.json", {"results": summary})
+        _write_json(
+            out / "v4_3_bfcl_unseen_summary.json",
+            {
+                "protocol_sha256": proto_sha,
+                "git_head": git_head,
+                "bfcl_manifest_sha256": _file_sha256(bfcl_dir / "manifest.json"),
+                "disclaimer": (
+                    "Descriptive out-of-distribution transfer under VeriRL's fixed XML adapter; "
+                    "NOT an official BFCL leaderboard score."
+                ),
+                "results": summary,
+            },
+        )
         return 0
 
     return 0

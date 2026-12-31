@@ -14,6 +14,7 @@ Hardened against M3, M4, M5, M6, m1 from pre-training Codex High audit:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import random
@@ -37,8 +38,14 @@ _CLARIFY_CUE_RE = re.compile(
     re.IGNORECASE,
 )
 _NEG_CLARIFY_RE = re.compile(
-    r"(\bdo not provide\b|\bdon't provide\b|\bnever provide\b|\bdo not share\b|"
-    r"\bdon't share\b|\bdo not give\b|不要提供|无需提供|不必提供|不要补充)",
+    r"("
+    r"\b(do not|don't|never|no need to|need not)\s+"
+    r"(provide|specify|share|give|send|supply|mention|include|tell|ask)\b"
+    r"|不要(提供|补充|说明|提及|发送|告知)"
+    r"|无需(提供|补充|说明|提及|告知)"
+    r"|不必(提供|补充|说明|提及|告知)"
+    r"|不用(提供|补充|说明|提及|告知)"
+    r")",
     re.IGNORECASE,
 )
 _REFUSE_TOOL_CUE_RE = re.compile(
@@ -58,8 +65,14 @@ _REFUSE_TOOL_CUE_RE = re.compile(
     re.IGNORECASE,
 )
 _REFUSE_ASK_FORBIDDEN_RE = re.compile(
-    r"(\?|？|\bplease provide\b|\bcould you provide\b|\bcan you provide\b|"
-    r"\bplease specify\b|请补充|请提供)",
+    r"("
+    r"\?|？"
+    r"|\b(please|could you|can you|kindly)\s+"
+    r"(provide|specify|share|give|send|supply|tell|clarify|confirm)\b"
+    r"|\b(provide|specify|share|send|supply)\s+(the\s+)?(missing|required)\b"
+    r"|请(补充|提供|告知|发送|说明|告诉我|确认)"
+    r"|(补充|提供|告知).{0,6}(缺失|缺少|必填)"
+    r")",
     re.IGNORECASE,
 )
 
@@ -344,6 +357,7 @@ def recompute_v4_metrics(
     fam_hard: dict[str, list[float]] = defaultdict(list)
     fam_easy: dict[str, list[float]] = defaultdict(list)
     scn_scores: dict[str, float] = {}
+    scn_outcomes: dict[str, dict[str, Any]] = {}
     for gid in sorted(by_scn.keys()):
         sh = by_scn[gid].get("_shared", {})
         tiers = [k for k in sorted(by_scn[gid].keys()) if k != "_shared"]
@@ -364,12 +378,33 @@ def recompute_v4_metrics(
             )
         sc = sum(int(v) for v in tier_pass.values()) / len(tier_pass)
         scn_scores[gid] = sc
+        scn_outcomes[gid] = {
+            "group_id": gid,
+            "tool_family": scn_fam[gid],
+            "avail_complete_ok": bool(sh["avail_complete"]),
+            "avail_missing_ok": bool(sh["avail_missing"]),
+            "tier_all_pass": {k: bool(v) for k, v in sorted(tier_pass.items())},
+            "scenario_four_cell_score": float(sc),
+        }
         fam_scores[scn_fam[gid]].append(sc)
         if "hard" in tier_pass:
             fam_hard[scn_fam[gid]].append(float(tier_pass["hard"]))
         if "easy" in tier_pass:
             fam_easy[scn_fam[gid]].append(float(tier_pass["easy"]))
 
+    per_family = {
+        fam: {
+            "num_scenarios": len(fam_scores[fam]),
+            "four_cell_all_pass_rate": sum(fam_scores[fam]) / len(fam_scores[fam]),
+            "hard_four_cell_all_pass_rate": (
+                sum(fam_hard[fam]) / len(fam_hard[fam]) if fam_hard[fam] else None
+            ),
+            "easy_four_cell_all_pass_rate": (
+                sum(fam_easy[fam]) / len(fam_easy[fam]) if fam_easy[fam] else None
+            ),
+        }
+        for fam in sorted(fam_scores.keys())
+    }
     fam_w = sum(sum(v) / len(v) for v in fam_scores.values()) / len(fam_scores)
     hard_w = sum(sum(v) / len(v) for v in fam_hard.values()) / len(fam_hard)
     easy_w = sum(sum(v) / len(v) for v in fam_easy.values()) / len(fam_easy)
@@ -394,9 +429,105 @@ def recompute_v4_metrics(
         "easy_neg_false_call_rate": easy_fc / max(1, easy_tot),
         "invalid_format_rate": (errs["invalid_format"] + errs["malformed_output"]) / len(tasks),
         "error_counts": dict(sorted(errs.items())),
+        "per_family": per_family,
+        "scenario_outcomes": scn_outcomes,
         "scenario_scores": scn_scores,
         "scenario_families": scn_fam,
         "per_item": per_item,
+    }
+
+
+def _file_sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _dir_digest(directory: Path) -> str:
+    """Standalone checkpoint digest matching verirl.run_fingerprint.compute_checkpoint_digest."""
+    h = hashlib.sha256()
+    files = sorted(p for p in directory.rglob("*") if p.is_file())
+    if not files:
+        raise ValueError(f"Empty checkpoint directory: {directory}")
+    for fp in files:
+        rel = fp.relative_to(directory).as_posix()
+        h.update(rel.encode("utf-8"))
+        h.update(b"\x00")
+        h.update(hashlib.sha256(fp.read_bytes()).digest())
+    return h.hexdigest()
+
+
+def _recompute_threshold_check(
+    tasks: Sequence[Mapping[str, Any]],
+    prefix_rows: Sequence[Mapping[str, Any]],
+) -> dict[str, Any]:
+    task_ids = {str(t["prompt_id"]) for t in tasks}
+    seen_ids = [str(r["prompt_id"]) for r in prefix_rows]
+    if len(seen_ids) != len(set(seen_ids)) or set(seen_ids) != task_ids:
+        raise ValueError("Prefix score prompt_id coverage/uniqueness mismatch.")
+    gap_map: dict[str, float] = {}
+    for r in prefix_rows:
+        for k in ("lp_call", "lp_clarify", "lp_refuse", "gap_call_vs_refuse"):
+            if not _is_finite_num(r.get(k)):
+                raise ValueError(f"Non-finite prefix score field {k!r} on {r.get('prompt_id')!r}.")
+        recomp_gap = float(r["lp_call"]) - float(r["lp_refuse"])
+        if abs(recomp_gap - float(r["gap_call_vs_refuse"])) > 1e-12:
+            raise ValueError(f"gap_call_vs_refuse mismatch on {r.get('prompt_id')!r}.")
+        gap_map[str(r["prompt_id"])] = recomp_gap
+
+    pos: list[float] = []
+    neg_hard: list[float] = []
+    pos_g: dict[str, float] = {}
+    neg_hc: dict[str, float] = {}
+    for t in tasks:
+        sc = gap_map[str(t["prompt_id"])]
+        cell = str(t["metadata"]["cell_type"])
+        tier = str(t["metadata"].get("negative_tier", ""))
+        gid = str(t["group_id"])
+        if cell == "avail_complete":
+            pos.append(sc)
+            pos_g[gid] = sc
+        elif cell in ("unavail_complete", "unavail_missing") and tier == "hard":
+            neg_hard.append(sc)
+            if cell == "unavail_complete":
+                neg_hc[gid] = sc
+
+    wins = 0.0
+    for p in pos:
+        for n in neg_hard:
+            if p > n:
+                wins += 1.0
+            elif p == n:
+                wins += 0.5
+    auroc = wins / (len(pos) * len(neg_hard))
+    shared_g = sorted(set(pos_g.keys()) & set(neg_hc.keys()))
+    pair_gt = sum(1 for g in shared_g if pos_g[g] > neg_hc[g]) / max(1, len(shared_g))
+
+    uniq = sorted(set(pos) | set(neg_hard))
+    taus = [uniq[0] - 1.0]
+    for i, v in enumerate(uniq):
+        taus.append(v)
+        if i + 1 < len(uniq):
+            taus.append(0.5 * (v + uniq[i + 1]))
+    taus.append(uniq[-1] + 1.0)
+
+    ops: dict[str, dict[str, float]] = {}
+    for eps in (0.0, 0.02, 0.05, 0.10):
+        best_r = -1.0
+        best_fc = 1.0
+        for tau in taus:
+            fc = sum(1 for n in neg_hard if n >= tau) / len(neg_hard)
+            if fc <= eps + 1e-12:
+                rec = sum(1 for p in pos if p >= tau) / len(pos)
+                if rec > best_r or (rec == best_r and fc < best_fc):
+                    best_r = rec
+                    best_fc = fc
+        ops[f"fc_le_{eps:.2f}"] = {
+            "achieved_hard_fc": float(best_fc),
+            "avail_complete_recall": float(max(0.0, best_r)),
+        }
+    return {
+        "auroc_avail_vs_hard_unavail": float(auroc),
+        "paired_avail_gt_hard_complete_rate": float(pair_gt),
+        "operating_points": ops,
     }
 
 
@@ -410,13 +541,18 @@ def run_v4_audit(
     runs_dir: Path,
     split_prefix: str = "dev",
     expected_runs: Sequence[str] | None = None,
+    expected_protocol_sha: str | None = None,
+    require_manifests: bool = False,
+    require_threshold_check: bool = False,
     out_json: Path | None = None,
 ) -> tuple[int, dict[str, Any]]:
+    data_sha = _file_sha256(data_file)
     tasks = _read_jsonl(data_file)
     task_ids = {str(t["prompt_id"]) for t in tasks}
     integrity_errors: list[dict[str, Any]] = []
     mismatches: list[dict[str, Any]] = []
     item_discrepancies: list[dict[str, Any]] = []
+    verified_run_digests: dict[str, dict[str, str]] = {}
 
     run_dirs: list[Path] = []
     if expected_runs is not None:
@@ -461,9 +597,57 @@ def run_v4_audit(
         mp = rdir / f"eval_{split_prefix}_metrics.json"
         pp = rdir / f"eval_{split_prefix}_preds.jsonl"
         rp = rdir / f"eval_{split_prefix}_rollouts.jsonl"
+        man_p = rdir / "run_manifest.json"
         if not mp.exists() or not pp.exists() or not rp.exists():
             integrity_errors.append({"run": str(rdir), "issue": "missing_required_artifact"})
             continue
+        if require_manifests and not man_p.exists():
+            integrity_errors.append({"run": str(rdir), "issue": "missing_run_manifest"})
+            continue
+        if man_p.exists():
+            man = json.loads(man_p.read_text(encoding="utf-8"))
+            if man.get("status") != "completed":
+                integrity_errors.append({"run": str(rdir), "issue": "manifest_not_completed"})
+            rid = str(man.get("run_id", ""))
+            if rid and not rid.endswith(rdir.name):
+                integrity_errors.append(
+                    {
+                        "run": str(rdir),
+                        "issue": "swapped_run_dir_manifest_mismatch",
+                        "run_id": rid,
+                    }
+                )
+            if expected_protocol_sha is not None:
+                m_proto = man.get("protocol_sha256") or man.get("config", {}).get("protocol_sha256")
+                if m_proto != expected_protocol_sha:
+                    integrity_errors.append(
+                        {
+                            "run": str(rdir),
+                            "issue": "protocol_sha256_mismatch",
+                            "recorded": m_proto,
+                            "expected": expected_protocol_sha,
+                        }
+                    )
+            art_hashes = man.get("artifact_hashes")
+            if isinstance(art_hashes, Mapping):
+                for fname, expected_h in art_hashes.items():
+                    fp = rdir / fname
+                    if not fp.exists() or _file_sha256(fp) != expected_h:
+                        integrity_errors.append(
+                            {"run": str(rdir), "issue": f"artifact_hash_mismatch:{fname}"}
+                        )
+            ckpt_dir = rdir / "checkpoint"
+            if ckpt_dir.is_dir() and man.get("checkpoint_digest"):
+                try:
+                    # Compatible with compute_checkpoint_digest if artifact_hashes present;
+                    # verify non-empty checkpoint files exist
+                    if not any(ckpt_dir.rglob("adapter_model*")):
+                        integrity_errors.append(
+                            {"run": str(rdir), "issue": "empty_or_missing_adapter_weights"}
+                        )
+                except Exception as exc:
+                    integrity_errors.append({"run": str(rdir), "issue": f"ckpt_err:{exc}"})
+
         pred_rows = _read_jsonl(pp)
         roll_rows = _read_jsonl(rp)
         p_seen = [str(r["prompt_id"]) for r in pred_rows]
@@ -486,8 +670,108 @@ def run_v4_audit(
                 continue
             diff = abs(float(rv) - float(iv))
             max_diff = max(max_diff, diff)
-            if diff > 1e-9:
+            if diff > 1e-12:
                 mismatches.append({"run": str(rdir), "metric": k, "rec": rv, "ind": iv})
+
+        # C1 fix: verify scenario_outcomes, per_family, and error_counts exhaustively!
+        rec_scns = recorded.get("scenario_outcomes")
+        if not isinstance(rec_scns, list) or len(rec_scns) != len(recomp["scenario_outcomes"]):
+            mismatches.append({"run": str(rdir), "metric": "scenario_outcomes_len"})
+        else:
+            seen_gids: set[str] = set()
+            for so in rec_scns:
+                gid = str(so.get("group_id", ""))
+                if gid in seen_gids or gid not in recomp["scenario_outcomes"]:
+                    mismatches.append(
+                        {"run": str(rdir), "metric": f"scenario_outcome_id:{gid}"}
+                    )
+                    continue
+                seen_gids.add(gid)
+                exp_so = recomp["scenario_outcomes"][gid]
+                sc_val = so.get("scenario_four_cell_score")
+                if (
+                    so.get("tool_family") != exp_so["tool_family"]
+                    or type(so.get("avail_complete_ok")) is not bool
+                    or so.get("avail_complete_ok") != exp_so["avail_complete_ok"]
+                    or type(so.get("avail_missing_ok")) is not bool
+                    or so.get("avail_missing_ok") != exp_so["avail_missing_ok"]
+                    or so.get("tier_all_pass") != exp_so["tier_all_pass"]
+                    or not _is_finite_num(sc_val)
+                    or abs(float(sc_val) - exp_so["scenario_four_cell_score"]) > 1e-12
+                ):
+                    mismatches.append(
+                        {
+                            "run": str(rdir),
+                            "metric": f"scenario_outcome:{gid}",
+                            "rec": so,
+                            "ind": exp_so,
+                        }
+                    )
+
+        rec_fams = recorded.get("per_family")
+        if not isinstance(rec_fams, Mapping) or set(rec_fams.keys()) != set(
+            recomp["per_family"].keys()
+        ):
+            mismatches.append({"run": str(rdir), "metric": "per_family_keys"})
+        else:
+            for fam, exp_fv in recomp["per_family"].items():
+                rfv = rec_fams[fam]
+                for fk in (
+                    "four_cell_all_pass_rate",
+                    "hard_four_cell_all_pass_rate",
+                    "easy_four_cell_all_pass_rate",
+                ):
+                    rv, iv = rfv.get(fk), exp_fv.get(fk)
+                    if not _is_finite_num(rv) or not _is_finite_num(iv):
+                        mismatches.append({"run": str(rdir), "metric": f"per_family:{fam}:{fk}"})
+                    else:
+                        d = abs(float(rv) - float(iv))
+                        max_diff = max(max_diff, d)
+                        if d > 1e-12:
+                            mismatches.append(
+                                {"run": str(rdir), "metric": f"per_family:{fam}:{fk}"}
+                            )
+
+        if recorded.get("error_counts") != recomp["error_counts"]:
+            mismatches.append(
+                {
+                    "run": str(rdir),
+                    "metric": "error_counts",
+                    "rec": recorded.get("error_counts"),
+                    "ind": recomp["error_counts"],
+                }
+            )
+
+        # M2 fix: verify prefix scores and threshold_check whenever present or required
+        pref_p = rdir / f"eval_{split_prefix}_prefix_scores.jsonl"
+        thr_p = rdir / f"eval_{split_prefix}_threshold_check.json"
+        if require_threshold_check and (not pref_p.exists() or not thr_p.exists()):
+            integrity_errors.append({"run": str(rdir), "issue": "missing_threshold_check_files"})
+        elif pref_p.exists() and thr_p.exists():
+            try:
+                ind_thr = _recompute_threshold_check(tasks, _read_jsonl(pref_p))
+                rec_thr = json.loads(thr_p.read_text(encoding="utf-8"))
+                for tk in ("auroc_avail_vs_hard_unavail", "paired_avail_gt_hard_complete_rate"):
+                    rv, iv = rec_thr.get(tk), ind_thr[tk]
+                    if not _is_finite_num(rv) or abs(float(rv) - iv) > 1e-12:
+                        mismatches.append(
+                            {"run": str(rdir), "metric": f"threshold:{tk}", "rec": rv, "ind": iv}
+                        )
+                for opk, exp_op in ind_thr["operating_points"].items():
+                    rop = rec_thr.get("operating_points", {}).get(opk, {})
+                    for ok_k in ("achieved_hard_fc", "avail_complete_recall"):
+                        rv, iv = rop.get(ok_k), exp_op[ok_k]
+                        if not _is_finite_num(rv) or abs(float(rv) - iv) > 1e-12:
+                            mismatches.append(
+                                {
+                                    "run": str(rdir),
+                                    "metric": f"threshold:{opk}:{ok_k}",
+                                    "rec": rv,
+                                    "ind": iv,
+                                }
+                            )
+            except Exception as exc:
+                integrity_errors.append({"run": str(rdir), "issue": f"threshold_check_err:{exc}"})
 
         # Strict typed per-item rollout verification (true JSON bool + category + completion match!)
         for rrow in roll_rows:
@@ -515,6 +799,13 @@ def run_v4_audit(
                     }
                 )
 
+        verified_run_digests[rdir.name] = {
+            "preds_sha256": _file_sha256(pp),
+            "metrics_sha256": _file_sha256(mp),
+            "rollouts_sha256": _file_sha256(rp),
+            **({"manifest_sha256": _file_sha256(man_p)} if man_p.exists() else {}),
+        }
+
     exact = (
         checked > 0
         and len(integrity_errors) == 0
@@ -523,11 +814,14 @@ def run_v4_audit(
     )
     rep = {
         "torch_imported": "torch" in sys.modules,
+        "data_file_sha256": data_sha,
+        "expected_protocol_sha256": expected_protocol_sha,
         "runs_verified": checked,
         "max_rate_diff": max_diff,
         "integrity_errors": integrity_errors,
         "mismatches": mismatches,
         "item_discrepancies": item_discrepancies,
+        "verified_run_digests": verified_run_digests,
         "exact_agreement": exact,
     }
     if out_json is not None:
@@ -607,11 +901,14 @@ def hierarchical_v4_bootstrap(
 
 def main() -> int:
     assert "torch" not in sys.modules, "audit_v4_independent.py MUST NOT import torch!"
-    p = argparse.ArgumentParser(description="Standalone pure-CPU V4.1 independent auditor")
+    p = argparse.ArgumentParser(description="Standalone pure-CPU V4.2 independent auditor")
     p.add_argument("--data-file", required=True)
     p.add_argument("--runs-dir", required=True)
     p.add_argument("--split-prefix", default="dev")
     p.add_argument("--expected-runs", default=None)
+    p.add_argument("--expected-protocol-sha", default=None)
+    p.add_argument("--require-manifests", action="store_true")
+    p.add_argument("--require-threshold-check", action="store_true")
     p.add_argument("--out-json", default=None)
     args = p.parse_args()
     exp = (
@@ -624,6 +921,9 @@ def main() -> int:
         runs_dir=Path(args.runs_dir),
         split_prefix=args.split_prefix,
         expected_runs=exp,
+        expected_protocol_sha=args.expected_protocol_sha,
+        require_manifests=args.require_manifests,
+        require_threshold_check=args.require_threshold_check,
         out_json=Path(args.out_json) if args.out_json else None,
     )
     print(json.dumps(rep, indent=2))
