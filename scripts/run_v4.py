@@ -327,6 +327,7 @@ def _eval_and_save_v4(
             [t.prompt_id for t in tasks],
             max_prompt_tokens=max_prompt_tokens,
             bf16=bf16,
+            chunk_batch_size=4,
         )
         pref_rows = [
             {
@@ -615,6 +616,7 @@ def run_v4_0_zero_train_diag(
             base_ids,
             max_prompt_tokens=640,
             bf16=bf16,
+            chunk_batch_size=4,
         )
         pmap = {s.prompt_id: s for s in pref_scores}
         # Evaluate call-vs-refuse score separation between avail_complete and unavail_hard_complete
@@ -772,9 +774,24 @@ def run_v4_sft_job(
     )
     manifest_p = run_dir / "run_manifest.json"
     metrics_p = run_dir / f"eval_{split_prefix}_metrics.json"
-    if manifest_p.exists() and metrics_p.exists():
+    preds_p = run_dir / f"eval_{split_prefix}_preds.jsonl"
+    rolls_p = run_dir / f"eval_{split_prefix}_rollouts.jsonl"
+    thresh_p = run_dir / f"eval_{split_prefix}_threshold_check.json"
+    ckpt_dir = run_dir / "checkpoint"
+    if (
+        manifest_p.exists()
+        and metrics_p.exists()
+        and preds_p.exists()
+        and rolls_p.exists()
+        and thresh_p.exists()
+        and ckpt_dir.exists()
+    ):
         m = json.loads(manifest_p.read_text(encoding="utf-8"))
-        if m.get("config_fingerprint") == fp and m.get("status") == "completed":
+        if (
+            m.get("config_fingerprint") == fp
+            and m.get("status") == "completed"
+            and m.get("checkpoint_digest") == compute_checkpoint_digest(ckpt_dir)
+        ):
             print(f"[SKIP] {run_id} already verified (fp={fp[:12]})")
             return json.loads(metrics_p.read_text(encoding="utf-8"))
 
@@ -973,9 +990,24 @@ def run_v4_grpo_job(
     )
     manifest_p = run_dir / "run_manifest.json"
     metrics_p = run_dir / f"eval_{split_prefix}_metrics.json"
-    if manifest_p.exists() and metrics_p.exists():
+    preds_p = run_dir / f"eval_{split_prefix}_preds.jsonl"
+    rolls_p = run_dir / f"eval_{split_prefix}_rollouts.jsonl"
+    thresh_p = run_dir / f"eval_{split_prefix}_threshold_check.json"
+    ckpt_dir = run_dir / "checkpoint"
+    if (
+        manifest_p.exists()
+        and metrics_p.exists()
+        and preds_p.exists()
+        and rolls_p.exists()
+        and thresh_p.exists()
+        and ckpt_dir.exists()
+    ):
         m = json.loads(manifest_p.read_text(encoding="utf-8"))
-        if m.get("config_fingerprint") == fp and m.get("status") == "completed":
+        if (
+            m.get("config_fingerprint") == fp
+            and m.get("status") == "completed"
+            and m.get("checkpoint_digest") == compute_checkpoint_digest(ckpt_dir)
+        ):
             print(f"[SKIP] {run_id} already verified (fp={fp[:12]})")
             return json.loads(metrics_p.read_text(encoding="utf-8"))
 
@@ -1006,7 +1038,7 @@ def run_v4_grpo_job(
         kl_coef=kl_coef,
         max_prompt_tokens=640,
         max_new_tokens=160,
-        generation_batch_size=8,
+        generation_batch_size=4,
         train_micro_batch_size=2,
         temperature=1.0,
         top_p=1.0,
@@ -1018,10 +1050,9 @@ def run_v4_grpo_job(
         per_prompt_rollout_rng=True,
         bf16=bf16,
         output_dir=str(run_dir / "checkpoint"),
-        rollouts_path=str(run_dir / "rollouts.jsonl"),
         save_checkpoint=True,
     )
-    train_grpo(
+    grpo_res = train_grpo(
         peft_model,
         ref_mgr,
         train_tasks,
@@ -1032,6 +1063,17 @@ def run_v4_grpo_job(
         prompt_formatter=format_tool_use_v4_prompt,
         step_plans=plans,
     )
+    gen_tokens = int(
+        round(
+            sum(
+                s.mean_completion_tokens * cfg.prompts_per_step * cfg.num_generations
+                for s in grpo_res.history
+            )
+        )
+    )
+    opt_updates = int(sum(s.inner_updates_run for s in grpo_res.history))
+    eff_groups = int(sum(s.effective_groups for s in grpo_res.history))
+    tot_groups = int(sum(s.total_groups for s in grpo_res.history))
     metrics = _eval_and_save_v4(
         peft_model, tok, eval_tasks, run_dir, split_prefix=split_prefix, bf16=bf16
     )
@@ -1051,6 +1093,10 @@ def run_v4_grpo_job(
                 "num_steps": num_steps,
                 "rollout_seed": rollout_seed,
                 "sft_digest": sft_digest,
+                "generated_tokens": gen_tokens,
+                "optimizer_updates": opt_updates,
+                "effective_groups": eff_groups,
+                "total_groups": tot_groups,
                 "protocol_sha256": protocol_sha256,
             },
             "checkpoint_digest": compute_checkpoint_digest(run_dir / "checkpoint"),
@@ -1104,9 +1150,18 @@ def eval_checkpoint_on_unseen_bfcl(
     bf16: bool = True,
 ) -> dict[str, Any]:
     out_json = out_dir / f"bfcl_v4_{tag}.json"
-    if out_json.exists():
-        print(f"[SKIP] BFCL V4 {tag} already done")
-        return json.loads(out_json.read_text(encoding="utf-8"))
+    out_preds = out_dir / f"bfcl_v4_{tag}_preds.jsonl"
+    bfcl_manifest_sha = hashlib.sha256((bfcl_dir / "manifest.json").read_bytes()).hexdigest()
+    ckpt_digest = compute_checkpoint_digest(ckpt_path)
+    if out_json.exists() and out_preds.exists():
+        prev = json.loads(out_json.read_text(encoding="utf-8"))
+        if (
+            prev.get("checkpoint_digest") == ckpt_digest
+            and prev.get("bfcl_manifest_sha256") == bfcl_manifest_sha
+            and prev.get("algo_version") == V4_ALGO_VERSION
+        ):
+            print(f"[SKIP] BFCL V4 {tag} already verified")
+            return prev
 
     _enable_determinism(bf16=bf16)
     _reset_cuda()
@@ -1146,7 +1201,9 @@ def eval_checkpoint_on_unseen_bfcl(
     res["irrelevance"]["listed_false_call_count"] = irr_listed
     res["irrelevance"]["unlisted_false_call_count"] = irr_unlisted
     res["tag"] = tag
-    res["checkpoint_digest"] = compute_checkpoint_digest(ckpt_path)
+    res["checkpoint_digest"] = ckpt_digest
+    res["bfcl_manifest_sha256"] = bfcl_manifest_sha
+    res["algo_version"] = V4_ALGO_VERSION
 
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / f"bfcl_v4_{tag}_preds.jsonl").write_text(
@@ -1322,6 +1379,68 @@ def main() -> int:
         proto_sha = hashlib.sha256(proto_p.read_bytes()).hexdigest()
         test_tasks = load_task_examples(data_dir / "test.jsonl")
         out = Path("runs/v4/v4_3/formal")
+        # Historical zero-shot V3 reference on sealed test (read-only)
+        b0_dir = out / "B0_v3_continued_sft_seed107"
+        b0_ckpt = Path("runs/v3/v3_2/formal/continued_sft_seed107/checkpoint")
+        b0_ckpt_dig = compute_checkpoint_digest(b0_ckpt)
+        b0_man = b0_dir / "run_manifest.json"
+        b0_met = b0_dir / "eval_test_metrics.json"
+        if not (
+            b0_man.exists()
+            and b0_met.exists()
+            and json.loads(b0_man.read_text(encoding="utf-8")).get("protocol_sha256") == proto_sha
+            and json.loads(b0_man.read_text(encoding="utf-8")).get("checkpoint_digest")
+            == b0_ckpt_dig
+        ):
+            _enable_determinism(bf16=True)
+            _reset_cuda()
+            st = _utc_now()
+            t0 = time.perf_counter()
+            tok = _load_tokenizer(args.model_name)
+            base = _load_base_model(args.model_name, bf16=True)
+            model = PeftModel.from_pretrained(base, str(b0_ckpt), is_trainable=False).eval()
+            m0 = _eval_and_save_v4(model, tok, test_tasks, b0_dir, split_prefix="test", bf16=True)
+            w0 = time.perf_counter() - t0
+            vr0 = _peak_vram_mib()
+            _write_json(
+                b0_man,
+                {
+                    "run_id": "v4_3_B0_v3_continued_sft_seed107",
+                    "suite": "v4_3_formal",
+                    "status": "completed",
+                    "algo_version": V4_ALGO_VERSION,
+                    "protocol_sha256": proto_sha,
+                    "checkpoint_digest": b0_ckpt_dig,
+                    "eval_digest": compute_v4_split_digest(test_tasks),
+                    "gpu_seconds": round(w0, 3),
+                    "peak_vram_mib": vr0,
+                },
+            )
+            _append_job(
+                {
+                    "run_id": "v4_3_B0_v3_continued_sft_seed107",
+                    "suite": "v4_3_formal",
+                    "job_type": "eval",
+                    "status": "completed",
+                    "started_at": st,
+                    "ended_at": _utc_now(),
+                    "gpu_seconds": round(w0, 3),
+                    "peak_vram_mib": vr0,
+                    "headline": {
+                        "four_cell_all_pass": m0["four_cell_all_pass_family_weighted"],
+                        "hard_four_cell": m0["hard_four_cell_all_pass_family_weighted"],
+                        "hard_neg_fc": m0["hard_neg_false_call_rate"],
+                    },
+                }
+            )
+            del model, base
+            _reset_cuda()
+            print(
+                f"[DONE] v4_3_B0_v3_continued_sft_seed107 | wall={w0:.1f}s | "
+                f"4cell={m0['four_cell_all_pass_family_weighted'] * 100:.2f}% "
+                f"hard_fc={m0['hard_neg_false_call_rate'] * 100:.2f}%"
+            )
+
         seeds = (101, 202, 303, 404, 505)
         for ss in seeds:
             for tag, mode in (
