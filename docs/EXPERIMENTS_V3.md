@@ -197,7 +197,9 @@ Auditing all **28 formal runs (`13,440` heldout predictions)** with zero `torch`
 | `Standard GRPO` (`72 / 74 / 70`) | `72.00%` (`+3.33 pp`) | `88.00%` | `32` | `1.33%` | `66.33%` | `91.33%` | `25.00%` | `8.00%` | `0 / 2` |
 | **`Active Margin`** (`71 / 75 / 74`) | **`73.33%`** (`+4.67 pp`) | **`89.67%`** | `26` | `1.67%` | `64.67%` | `87.67%` | `23.00%` | **`12.00%`** (`+5.00 pp`) | `0 / 1` |
 
-- **3/3 Seed-Consistent Domain Association (Descriptive Transfer)**: On this 100-item external subset (`roll401`), `Continued SFT` scores below 1-ep `SFT` on all 3 seeds (`−5, −1, −6 pp`, mean `−4.00 pp`), accompanied by `43 → 63` `<clarify>` outputs on valid `simple` prompts across 300 evaluations (Case C8). Both RL arms achieve higher `simple` exact-call rates (`Std GRPO 72.00%`, `Active Margin 73.33%`, `+8.67 pp` above `Continued SFT`; semantic exact matches strict-tag exact on all 12 runs) while `Active Margin` raises `irrelevance` false calls on **3/3 seeds** (`6→14%`, `9→12%`, `6→10%`, Case C9). Because multiple training differences exist between Continued SFT and RL, this transfer inversion is reported as an observed empirical association rather than isolated causal proof of SFT overfitting or KL protection.
+- **3/3 Seed-Consistent Domain Association (Descriptive Transfer)**: On this 100-item external subset (`roll401`), `Continued SFT` scores below 1-ep `SFT` on all 3 seeds (`−5, −1, −6 pp`, mean `−4.00 pp`), accompanied by `43 → 63` `<clarify>` outputs on valid `simple` prompts across 300 evaluations (Case C8). Both RL arms achieve higher `simple` exact-call rates (`Std GRPO 72.00%`, `Active Margin 73.33%`, `+8.67 pp` above `Continued SFT`; semantic exact matches strict-tag exact on all 12 runs) while `Active Margin` raises `irrelevance` false calls relative to `Continued SFT` on **3/3 seeds** (`6→14%`, `7→12%`, `6→10%`, Case C9). Because multiple training differences exist between Continued SFT and RL, this transfer inversion is reported as an observed empirical association rather than isolated causal proof of SFT overfitting or KL protection.
+
+Post-run review corrected the Continued SFT value for seed 211 to 7/100 and the staging directory in the reproduction instructions. The frozen protocol and aggregate results are unchanged. See the [paired error analysis and V4 proposal](ROADMAP_V4.md).
 
 ![Official BFCL v3 External Transfer](figures/v3_bfcl_external_transfer.png)
 
@@ -269,7 +271,7 @@ To test whether the 1.5B ordering holds at smaller capacity without introducing 
 
 Prerequisites on a fresh checkout:
 1. **Model weights**: Ensure `Qwen/Qwen2.5-1.5B-Instruct` is available in your Hugging Face cache (or pass `--model-name <local_dir>`). For the optional 0.5B cross-scale check, cache `Qwen/Qwen2.5-0.5B-Instruct` to `.cache/qwen25_05b` (or pass `--model-dir Qwen/Qwen2.5-0.5B-Instruct --allow-hf-id`).
-2. **Official BFCL v3 files** (for `--suite v3_2_bfcl`): Stage the 3 pinned files from `gorilla-llm/Berkeley-Function-Calling-Leaderboard` @ commit `61fc0608cfd831fcfbbaa676ebdfef0ed963eeda` under `runs/v3/bfcl_frozen/raw/` matching the SHA-256 digests in [docs/V3_PROTOCOL.md](V3_PROTOCOL.md) (`BFCL_v3_simple.json`, `BFCL_v3_simple_answers.json`, `BFCL_v3_irrelevance.json`).
+2. **Official BFCL v3 files** (for `--suite v3_2_bfcl`): Stage the 3 pinned files from `gorilla-llm/Berkeley-Function-Calling-Leaderboard` @ commit `61fc0608cfd831fcfbbaa676ebdfef0ed963eeda` under `runs/v3/bfcl_frozen/` matching the SHA-256 digests in [docs/V3_PROTOCOL.md](V3_PROTOCOL.md) (`BFCL_v3_simple.json`, `BFCL_v3_simple_answers.json`, `BFCL_v3_irrelevance.json`).
 
 ```bash
 # 1. Pure-CPU smoke check & sanitized sample export (<10s, zero GPU required;

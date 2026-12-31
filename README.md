@@ -1,5 +1,7 @@
 # VeriRL
 
+[V3 paired error analysis and V4 proposal (中文)](docs/ROADMAP_V4.md) · The proposed study tests whether a model can distinguish an unavailable tool from a missing argument.
+
 **Current release** `v3.0.0` · [v3.0 Research Report](docs/EXPERIMENTS_V3.md) · [v3.2 Pre-Registered Protocol](docs/V3_PROTOCOL.md) · [v3 Roadmap (中文)](docs/ROADMAP_V3.md) · [v2.1 Rigor & Causal Report](docs/EXPERIMENTS_V2_1.md) · [v2.0 Historical Report](docs/EXPERIMENTS_V2.md) · [v1.0 Historical Report](docs/EXPERIMENTS.md)
 
 **Framework-agnostic RLVR Reward Hacking Diagnostics, Pluggable Verifier/Evaluator Auditing, and Transparent Single-GPU PyTorch Post-Training.**
