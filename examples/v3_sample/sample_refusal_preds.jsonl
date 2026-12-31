@@ -1,0 +1,3 @@
+{"prompt_id": "pilot_refusal_refuse_0000", "completion": "<refuse>\nI cannot fulfill this request because no suitable tool is available in the provided toolset.\n</refuse>"}
+{"prompt_id": "pilot_refusal_refuse_0001", "completion": "<refuse>\n抱歉，当前可用工具中不包含支持该请求的工具，我无法完成此操作。\n</refuse>"}
+{"prompt_id": "pilot_refusal_refuse_0002", "completion": "<refuse>\nI cannot fulfill this request because no suitable tool is available in the provided toolset.\n</refuse>"}

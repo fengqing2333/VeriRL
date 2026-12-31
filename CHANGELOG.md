@@ -2,6 +2,25 @@
 
 All notable changes to `VeriRL` will be documented in this file.
 
+## [3.0.0] - 2026-12-31
+
+### Added
+- **V3.0 Anti-Shortcut Minimal-Pair Data Protocol, Hardened Verifier & Simple Baselines (`src/verirl/data/tool_use_v3.py`, `src/verirl/verifiers/tool_use_v3.py`, `src/verirl/algorithms/action_margin.py`, `scripts/run_v3.py`)**:
+  - Built a 15-family strictly disjoint counterfactual minimal-pair dataset (`6 train / 3 dev / 6 heldout`: `train=1,020`, `dev=240+30`, `heldout_test=480+60`, `0` overlaps across 7 leakage levels including raw entities and `Qwen2.5` truncated tokens, `0` truncations, `synthetic=true`) with 5 anti-shortcut counterexample subtypes (`standard`, `optional_omitted`, `length_inversion`, `synonym_paraphrase`, `distractor_inversion`).
+  - Hardened strict evaluator `tool_use_v3.1` against blanket parameter dumps, declarative assertions, ambiguous aliases, JSON `null` optional args, bare JSON, and incomplete 4-slot scenarios after independent pre-freeze Codex High blind review (`[AI-REVIEW]`).
+  - Implemented Qwen2.5 BPE boundary-audited action-prefix logprob diagnostic, two-stage action-bias decoding with zero-bias control, and 6-way orthogonal schedule decoupling (`prompt_set_seed`, `pair_seed`, `batch_order_seed`, `slot_seed`, `rollout_seed`, `optimizer_seed`).
+  - Verified V3.0 baselines on RTX 4070 (`dev`, `seed=17`): refuting H0 global scalar bias on the 13-point grid (120/120 directional separation yet observed grid max `66.67%` at `b=-1.0`, off-grid `b=-0.8` reaches `67.50%` with infeasible `fc=16.67%`; zero-bias exposes 2-vs-4 tag-length call shift `fc: 12.5% → 21.7%`).
+- **V3.1 Unconfounded Schedule Ablations, Candidate Screening & Real 1.5B Gradient Audit (`scripts/verify_v3_gradients.py`)**:
+  - Demonstrated under strict 1:1 action-balanced steps that pure `batch_order_seed` (`1.67 pp` range) and `rollout_seed` (`1.67 pp` range) compress V2.1's `22.5 pp` swing while `fc`/`oc` still trade off `~10.8 pp`; refuted H1 (`same_scenario λ=0` does not beat `stratified_derangement`).
+  - Exposed the dead-hinge & shift-invariance defect of default `paired_margin (m=2.0)` (`0.0` gradient on 12/12 steps and on failing `both_negative` `cloud_ops` pairs) via real cold-start vs. 4-step warm-history `Qwen2.5-1.5B-Instruct` parameter-gradient audits; active `m=10.0, λ=0.25` became #1 RL candidate at 48 steps (`68.33%` vs `Std GRPO 65.83%`, `Action-CE 65.00%`).
+- **V3.2 Pre-Registered Formal Confirmation & Official Gorilla BFCL v3 External Transfer (`docs/V3_PROTOCOL.md`, `src/verirl/data/bfcl_transfer.py`, `scripts/audit_v3_independent.py`)**:
+  - Locked `docs/V3_PROTOCOL.md` (with independent Codex High pre-registration review resolving 4 Major & 3 Minor items) prior to unsealing `heldout_test` and executed 28 deterministic RTX 4070 runs (`3×3` new SFT `{107, 211, 307}` × rollout `{401, 503, 607}` + 4 order checks) plus 12 official BFCL v3 transfer evals (`61fc0608...`, Apache-2.0, `100 simple + 100 irrelevance`, `bfcl_v3_transfer_adapter_v1.1`).
+  - Documented the two-regime inversion: on sealed V3 heldout, `Continued SFT (+1 ep)` reaches `91.81%` vs `Active Margin 85.60%` (`−6.20 pp`, hierarchical 95% CI `[−9.17, −3.61] pp`, primary hypothesis refuted), while `Active Margin` beats `Std GRPO` (`82.64%`) in 7/9 cells (`+2.96 pp`, worst cell `74.17% → 80.42%`, `K=3` hierarchical CI `[−0.19, +8.01] pp`); on external BFCL v3 `simple`, `Continued SFT` drops on 3/3 seeds (`68.67% → 64.67%`) while KL-regularized RL rises (`Std GRPO 72.00%`, `Active Margin 73.33%`) at higher `irrelevance` false calls (`12.00%` vs `6.33%`).
+  - Pure-CPU zero-`torch` independent auditor (`scripts/audit_v3_independent.py`) verified 99.874% (`13,423/13,440`) exact item agreement and surfaced `17` RL parser-leniency edge cases on Chinese `finance_fx` (exploratory strict-XML preserves arm ordering and the `adverse` primary verdict while shifting `Active Margin − SFT` paired pass to `inconclusive` and `Active Margin − Continued SFT` overall strict to `violated`).
+- **V3.3 Exploratory Cross-Scale Verification, Reproducibility Pack & Report (`scripts/run_v3_cross_scale.py`, `scripts/export_v3_results_and_figures.py`, `scripts/smoke_v3_cpu.py`, `docs/EXPERIMENTS_V3.md`, `docs/figures/`, `examples/v3_sample/`)**:
+  - Verified single-seed (`sft107/roll401`) 4-arm contrast on `Qwen/Qwen2.5-0.5B-Instruct` (`4/4` pure-CPU exact, `max_rate_diff=1.11e-16`), confirming the same ordering (`Continued SFT 58.33% >> Active Margin 5.42% > Std GRPO 0.42% >= SFT 0.00%`) and uncovering an in-domain vs. unseen-family transfer gap (`Std GRPO` achieved `111/192` in-domain training calls yet `1/240` unseen heldout calls).
+  - Delivered 4 real-data figures (`docs/figures/v3_*.png`), sanitized public sample (`examples/v3_sample/`), pure-CPU 2-step smoke script, curated 9-case failure casebook, and full V3 test suite.
+
 ## [2.1.0] - 2026-12-30
 
 ### Added

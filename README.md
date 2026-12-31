@@ -1,8 +1,6 @@
 # VeriRL
 
-[Proposed v3 study (中文)](docs/ROADMAP_V3.md) · Can a model switch from calling a tool to asking for clarification when one required argument disappears?
-
-**Current release** `v2.1.0` · [v2.1 Rigor & Causal Report](docs/EXPERIMENTS_V2_1.md) · [v2.1 Roadmap (中文)](docs/ROADMAP_V2_1.md) · [v2.0 Historical Report](docs/EXPERIMENTS_V2.md) · [v1.0 Historical Report](docs/EXPERIMENTS.md)
+**Current release** `v3.0.0` · [v3.0 Research Report](docs/EXPERIMENTS_V3.md) · [v3.2 Pre-Registered Protocol](docs/V3_PROTOCOL.md) · [v3 Roadmap (中文)](docs/ROADMAP_V3.md) · [v2.1 Rigor & Causal Report](docs/EXPERIMENTS_V2_1.md) · [v2.0 Historical Report](docs/EXPERIMENTS_V2.md) · [v1.0 Historical Report](docs/EXPERIMENTS.md)
 
 **Framework-agnostic RLVR Reward Hacking Diagnostics, Pluggable Verifier/Evaluator Auditing, and Transparent Single-GPU PyTorch Post-Training.**
 
@@ -117,6 +115,25 @@ verirl_cb.on_rollout_batch(
     }
 )
 ```
+
+---
+
+## Real RTX 4070 (12 GB) v3.0.0 Minimal-Pair Action Switching, External BFCL Transfer & Cross-Scale Highlights
+
+`v3.0.0` investigates a falsifiable counterfactual question across **71 deterministic RTX 4070 runs** (`8.270 GPU hours`, peak `7,541 MiB` VRAM, zero fatal OOM): when user intent, tool pool, tool order, language, and distractor context are held identical and **one required argument is removed**, can a post-trained model reliably switch from `<tool_call>` to focused `<clarify>` across unseen tool families, independent seeds, external transfer, and model scale? See **[docs/EXPERIMENTS_V3.md](docs/EXPERIMENTS_V3.md)**, **[docs/V3_PROTOCOL.md](docs/V3_PROTOCOL.md)**, and real-data figures under `docs/figures/`:
+
+| Arm (`Qwen2.5-1.5B-Instruct`, Sealed `heldout_test` 6 Unseen Families) | Paired Strict Pass | False Call (`fc`) | Over-Clarify (`oc`) | Official BFCL v3 `simple` (100, Tag Protocol) | Official BFCL v3 `irrelevance` False Call | `0.5B` Cross-Scale Paired Pass (`sft107/r401`) |
+|---|---:|---:|---:|---:|---:|---:|
+| `Standard SFT` (1 ep, `K=3`) | `81.25%` `[77.5–84.2%]` | `1.25%` | `12.36%` | `68.67%` | `7.00%` | `0.00%` (`oc 100%`) |
+| **`Continued SFT`** (`+1` ep, `K=3`) | **`91.81%`** `[89.6–94.6%]` | **`0.97%`** | **`3.19%`** | `64.67%` (`−4.0 pp`) | **`6.33%`** | **`58.33%`** (`+58.3 pp`) |
+| `Standard GRPO` (48s, `3×3`) | `82.64%` `[74.2–90.8%]` | `1.57%` | `10.74%` | `72.00%` (`+3.3 pp`) | `8.00%` | `0.42%` (`oc 99.2%`) |
+| `Active Margin` (`m=10, λ=0.25`, `3×3`) | `85.60%` `[80.4–92.9%]` | `2.82%` | `6.20%` | **`73.33%`** (`+4.7 pp`) | `12.00%` (`+5.0 pp`) | `5.42%` (`oc 92.9%`) |
+
+- **Two-Regime Inversion (Honest Negative Primary Result + External Transfer Trade-Off)**:
+  - **Synthetic Heldout (6 unseen families)**: Pre-registered V3.2 primary hypothesis `Active Margin − Continued SFT ≥ +5 pp` is **refuted** (`−6.20 pp`, `B=4000` hierarchical 95% CI `[−9.17, −3.61] pp`, verdict `adverse`, `K=3` seeds). Low-LR `Continued SFT (+1 ep)` wins across all 3 SFT seeds and on an exploratory `0.5B` single seed (`0.00% → 58.33%`), where `Std GRPO` achieved `111/192` in-domain training calls yet only `1/240` unseen heldout calls.
+  - **RL-vs-RL Mechanism**: `Active Margin` outperforms `Standard GRPO` in **7/9** cells (`+2.96 pp` mean, worst cell raised `74.17% → 80.42%`, scenario-only CI `[+1.20, +4.81] pp`, `K=3` hierarchical CI `[−0.19, +8.01] pp` `inconclusive`) while revealing why default `m=2.0` is a 100% dead shift-invariant hinge (`0.0` gradient even on failing `both_negative` pairs).
+  - **Official Gorilla BFCL v3 External Transfer** (`61fc0608...`, Apache-2.0, 100-item `simple` + 100-item `irrelevance` subsets at `roll401`, **not an official BFCL leaderboard score**): Observed ranking **inverts** — `Continued SFT` scores lower on 3/3 seeds (`−4.00 pp`, `43 → 63` `/300` simple clarifications), whereas RL arms score higher (`Std GRPO 72.00%`, `Active Margin 73.33%`, `+8.67 pp` over `Continued SFT`) while `Active Margin` increases `irrelevance` false calls (`12.00%` vs `6.33%`).
+  - **Pure-CPU Reproducibility & Independent Audit**: Run `uv run python scripts/smoke_v3_cpu.py --export-sample-dir examples/v3_sample` (<10 s, no GPU/torch needed; add `--extra train` for the 2-step CPU tiny-LM training check) or `scripts/audit_v3_independent.py` (caught `17/13,440` RL parser-leniency edge cases on unseen Chinese `finance_fx`; exploratory strict-XML preserves arm ordering and the `adverse` primary verdict while shifting `Active Margin − SFT` paired pass to `inconclusive` and `Active Margin − Continued SFT` overall strict to `violated`).
 
 ---
 
