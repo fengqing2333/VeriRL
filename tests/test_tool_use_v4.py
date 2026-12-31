@@ -19,6 +19,7 @@ from verirl.verifiers.tool_use_v4 import (
     ToolUseV4HeldoutEvaluator,
     ToolUseV4Verifier,
     apply_unlisted_tool_guard,
+    compute_equal_false_call_threshold_check,
     compute_v4_metrics,
     evaluate_v4_one,
 )
@@ -198,3 +199,33 @@ def test_v4_1_adversarial_evaluator_and_auditor_hardening(tmp_path: Path) -> Non
             {"g1": "f1"},
             num_boot=10,
         )
+
+
+def test_equal_false_call_threshold_check_separates_semantic_vs_shift() -> None:
+    splits = generate_v4_splits(
+        seed=202604, train_scenarios=12, dev_scenarios=12, test_scenarios=12
+    )
+    dev_tasks = splits["dev"]
+    # Model A: perfect separation (avail_complete = +5, hard unavail = -5)
+    scores_sep = {}
+    # Model B: pure constant shift (+100 on everything -> AUROC = 0.5, recall at fc<=0 is 0.0)
+    scores_shift = {}
+    for t in dev_tasks:
+        cell = t.metadata["cell_type"]
+        scores_sep[t.prompt_id] = 5.0 if cell == "avail_complete" else -5.0
+        scores_shift[t.prompt_id] = 100.0
+    r_sep = compute_equal_false_call_threshold_check(dev_tasks, scores_sep)
+    r_shift = compute_equal_false_call_threshold_check(dev_tasks, scores_shift)
+    assert r_sep["auroc_avail_vs_hard_unavail"] == 1.0
+    assert r_sep["paired_avail_gt_hard_complete_rate"] == 1.0
+    assert r_sep["operating_points"]["fc_le_0.00"]["avail_complete_recall"] == 1.0
+    assert r_shift["auroc_avail_vs_hard_unavail"] == 0.5
+    assert r_shift["operating_points"]["fc_le_0.00"]["avail_complete_recall"] == 0.0
+
+
+def test_run_v4_greedy_generation_explicitly_sets_repetition_penalty_one() -> None:
+    src = (Path(__file__).resolve().parent.parent / "scripts" / "run_v4.py").read_text(
+        encoding="utf-8"
+    )
+    assert '"repetition_penalty": 1.0' in src
+    assert '"do_sample": False' in src

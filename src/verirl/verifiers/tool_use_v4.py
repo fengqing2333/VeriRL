@@ -761,3 +761,102 @@ def compute_v4_metrics(
         "per_family": per_family,
         "scenario_outcomes": scenario_outcomes,
     }
+
+
+def compute_equal_false_call_threshold_check(
+    tasks: Sequence[TaskExample],
+    prefix_scores: Mapping[str, float],
+    *,
+    fc_budgets: Sequence[float] = (0.0, 0.02, 0.05, 0.10),
+) -> dict[str, Any]:
+    """Compare ``avail_complete`` vs ``unavail_hard`` call-vs-refuse separation under equal FC caps.
+
+    Given a scalar call-preference score per prompt (e.g., ``logp(<tool_call>) - logp(<refuse>)``),
+    this checks whether a model's advantage persists when every arm is constrained to the exact
+    same hard-negative false-call ceiling ``eps`` (distinguishing true semantic availability
+    discrimination from a pure scalar call-threshold shift).
+    """
+    pos_scores: list[float] = []
+    neg_hard_all: list[float] = []
+    neg_hard_complete: dict[str, float] = {}
+    pos_by_group: dict[str, float] = {}
+
+    for t in tasks:
+        if t.prompt_id not in prefix_scores:
+            raise ValueError(f"Missing prefix score for prompt_id {t.prompt_id!r}.")
+        sc = float(prefix_scores[t.prompt_id])
+        if not math.isfinite(sc):
+            raise ValueError(f"Non-finite prefix score for {t.prompt_id!r}: {sc}")
+        cell = str(t.metadata.get("cell_type", ""))
+        tier = str(t.metadata.get("negative_tier", ""))
+        if cell == "avail_complete":
+            pos_scores.append(sc)
+            pos_by_group[str(t.group_id)] = sc
+        elif cell in ("unavail_complete", "unavail_missing") and tier == "hard":
+            neg_hard_all.append(sc)
+            if cell == "unavail_complete":
+                neg_hard_complete[str(t.group_id)] = sc
+
+    if not pos_scores or not neg_hard_all:
+        raise ValueError("Need both avail_complete and hard unavailable items for threshold check.")
+
+    # Exact Mann-Whitney U / ROC-AUROC (ties = 0.5)
+    wins = 0.0
+    for p in pos_scores:
+        for n in neg_hard_all:
+            if p > n:
+                wins += 1.0
+            elif p == n:
+                wins += 0.5
+    auroc = wins / (len(pos_scores) * len(neg_hard_all))
+
+    # Same-scenario paired ranking: avail_complete > unavail_hard_complete
+    shared_g = sorted(set(pos_by_group.keys()) & set(neg_hard_complete.keys()))
+    pair_gt = sum(1 for g in shared_g if pos_by_group[g] > neg_hard_complete[g])
+    pair_eq = sum(1 for g in shared_g if pos_by_group[g] == neg_hard_complete[g])
+    paired_rank_rate = (pair_gt + 0.5 * pair_eq) / max(1, len(shared_g))
+
+    # Candidate thresholds: every unique score + slight step above max
+    unique_scores = sorted(set(pos_scores) | set(neg_hard_all))
+    cand_taus = [unique_scores[0] - 1.0]
+    for i, v in enumerate(unique_scores):
+        cand_taus.append(v)
+        if i + 1 < len(unique_scores):
+            cand_taus.append(0.5 * (v + unique_scores[i + 1]))
+    cand_taus.append(unique_scores[-1] + 1.0)
+
+    n_pos = len(pos_scores)
+    n_neg = len(neg_hard_all)
+    operating_points: dict[str, dict[str, float]] = {}
+    for eps in fc_budgets:
+        best_recall = -1.0
+        best_fc = 1.0
+        best_tau = cand_taus[-1]
+        for tau in cand_taus:
+            fc = sum(1 for n in neg_hard_all if n >= tau) / n_neg
+            if fc <= eps + 1e-12:
+                rec = sum(1 for p in pos_scores if p >= tau) / n_pos
+                if rec > best_recall or (rec == best_recall and fc < best_fc):
+                    best_recall = rec
+                    best_fc = fc
+                    best_tau = tau
+        operating_points[f"fc_le_{eps:.2f}"] = {
+            "max_fc_budget": float(eps),
+            "achieved_hard_fc": float(best_fc),
+            "avail_complete_recall": float(max(0.0, best_recall)),
+            "threshold_tau": float(best_tau),
+        }
+
+    return {
+        "n_avail_complete": n_pos,
+        "n_hard_unavail": n_neg,
+        "n_paired_scenarios": len(shared_g),
+        "auroc_avail_vs_hard_unavail": float(auroc),
+        "paired_avail_gt_hard_complete_rate": float(paired_rank_rate),
+        "avail_complete_score_mean": float(sum(pos_scores) / n_pos),
+        "hard_unavail_score_mean": float(sum(neg_hard_all) / n_neg),
+        "score_separation_mean": float(
+            (sum(pos_scores) / n_pos) - (sum(neg_hard_all) / n_neg)
+        ),
+        "operating_points": operating_points,
+    }

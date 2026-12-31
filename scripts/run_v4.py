@@ -66,11 +66,12 @@ from verirl.verifiers.tool_use_v4 import (  # noqa: E402
     ToolUseV4HeldoutEvaluator,
     ToolUseV4Verifier,
     apply_unlisted_tool_guard,
+    compute_equal_false_call_threshold_check,
     compute_v4_metrics,
 )
 
 MODEL_NAME_DEFAULT = "Qwen/Qwen2.5-1.5B-Instruct"
-V4_ALGO_VERSION = "v4.0"
+V4_ALGO_VERSION = "v4.1_rep1"
 V4_JOBS_LOG = Path(".local/v4/JOBS.jsonl")
 
 
@@ -198,6 +199,10 @@ def _generate_greedy_texts(
                     "attention_mask": attn_mask,
                     "max_new_tokens": max_new_tokens,
                     "do_sample": False,
+                    "repetition_penalty": 1.0,
+                    "temperature": None,
+                    "top_p": None,
+                    "top_k": None,
                     "pad_token_id": pad_id,
                     "use_cache": True,
                 }
@@ -246,7 +251,7 @@ def _eval_and_save_v4(
         prompts,
         max_prompt_tokens=max_prompt_tokens,
         max_new_tokens=160,
-        batch_size=16,
+        batch_size=8,
         bf16=bf16,
     )
     ev = ToolUseV4HeldoutEvaluator()
@@ -313,6 +318,48 @@ def _eval_and_save_v4(
     if roll_p.exists():
         roll_p.unlink()
     dump_rollouts(recs, roll_p)
+    # Equal-false-call-constraint threshold check (prefix call-vs-refuse score)
+    try:
+        pref = score_action_prefixes(
+            model,
+            tokenizer,
+            prompts,
+            [t.prompt_id for t in tasks],
+            max_prompt_tokens=max_prompt_tokens,
+            bf16=bf16,
+        )
+        pref_rows = [
+            {
+                "prompt_id": s.prompt_id,
+                "lp_call": float(s.lp_call),
+                "lp_clarify": float(s.lp_clarify),
+                "lp_refuse": float(s.lp_refuse),
+                "gap_call_vs_refuse": float(s.lp_call - s.lp_refuse),
+            }
+            for s in pref
+        ]
+        (run_dir / f"eval_{split_prefix}_prefix_scores.jsonl").write_text(
+            "\n".join(json.dumps(r, ensure_ascii=False) for r in pref_rows) + "\n",
+            encoding="utf-8",
+        )
+        gap_map = {r["prompt_id"]: r["gap_call_vs_refuse"] for r in pref_rows}
+        thresh = compute_equal_false_call_threshold_check(tasks, gap_map)
+        _write_json(run_dir / f"eval_{split_prefix}_threshold_check.json", thresh)
+        metrics["equal_fc_threshold_check"] = {
+            "auroc_avail_vs_hard_unavail": thresh["auroc_avail_vs_hard_unavail"],
+            "paired_avail_gt_hard_complete_rate": thresh["paired_avail_gt_hard_complete_rate"],
+            "recall_at_fc_le_000": thresh["operating_points"]["fc_le_0.00"][
+                "avail_complete_recall"
+            ],
+            "recall_at_fc_le_002": thresh["operating_points"]["fc_le_0.02"][
+                "avail_complete_recall"
+            ],
+            "recall_at_fc_le_005": thresh["operating_points"]["fc_le_0.05"][
+                "avail_complete_recall"
+            ],
+        }
+    except ValueError:
+        pass
     _write_json(run_dir / f"eval_{split_prefix}_metrics.json", metrics)
     return metrics
 
@@ -694,10 +741,10 @@ def run_v4_sft_job(
     eval_tasks: Sequence[TaskExample],
     sft_seed: int,
     neg_mode: str,
-    num_epochs: int = 2,
-    learning_rate: float = 1.5e-4,
-    batch_size: int = 4,
-    grad_accum_steps: int = 2,
+    num_epochs: int = 3,
+    learning_rate: float = 2e-4,
+    batch_size: int = 2,
+    grad_accum_steps: int = 4,
     split_prefix: str = "dev",
     protocol_sha256: str | None = None,
     bf16: bool = True,
@@ -802,6 +849,8 @@ def run_v4_sft_job(
                 "train_items": len(subset),
                 "supervised_tokens_per_epoch": sup_tokens,
                 "optimizer_steps": train_res.total_steps,
+                "final_loss": round(train_res.final_loss, 6),
+                "final_token_accuracy": round(train_res.final_token_accuracy, 6),
                 "protocol_sha256": protocol_sha256,
             },
             "checkpoint_digest": compute_checkpoint_digest(run_dir / "checkpoint"),
@@ -1079,7 +1128,7 @@ def eval_checkpoint_on_unseen_bfcl(
 
     prompts = [ex.formatted_prompt for ex in examples]
     gen = _generate_greedy_texts(
-        model, tok, prompts, max_prompt_tokens=640, max_new_tokens=160, batch_size=16, bf16=bf16
+        model, tok, prompts, max_prompt_tokens=640, max_new_tokens=160, batch_size=8, bf16=bf16
     )
     preds = {ex.item_id: text for ex, (text, _) in zip(examples, gen, strict=True)}
     res = evaluate_bfcl_transfer_predictions(examples, preds)
@@ -1167,7 +1216,11 @@ def main() -> int:
         return 0
 
     if args.suite == "v4_0_diag":
-        run_v4_0_zero_train_diag(data_dir=data_dir, model_name=args.model_name)
+        run_v4_0_zero_train_diag(
+            data_dir=data_dir,
+            out_dir=Path("runs/v4/v4_0/zero_train_diag_rep1"),
+            model_name=args.model_name,
+        )
         return 0
 
     train_tasks = load_task_examples(data_dir / "train.jsonl")
@@ -1230,8 +1283,10 @@ def main() -> int:
                 eval_tasks=dev_tasks,
                 sft_seed=17,
                 neg_mode=mode,
-                num_epochs=2,
-                learning_rate=1.5e-4,
+                num_epochs=3,
+                learning_rate=2e-4,
+                batch_size=2,
+                grad_accum_steps=4,
                 split_prefix="dev",
             )
         return 0
@@ -1239,7 +1294,7 @@ def main() -> int:
     if args.suite in ("v4_2_dev_rl_12s", "v4_2_dev_rl_48s"):
         steps = 12 if args.suite == "v4_2_dev_rl_12s" else 48
         out = Path(f"runs/v4/v4_2/dev_rl_{steps}s")
-        b2_ckpt = Path("runs/v4/v4_2/dev_sft/B2_hard_neg_sft_seed17/checkpoint")
+        b2_ckpt = Path("runs/v4/v4_2/dev_sft_3ep_clean/B2_hard_3ep_s17/checkpoint")
         for tag, mode in (
             (f"R0_grpo_easy_neg_{steps}s_roll101", "easy"),
             (f"R1_grpo_hard_neg_{steps}s_roll101", "hard"),
@@ -1283,8 +1338,10 @@ def main() -> int:
                     eval_tasks=test_tasks,
                     sft_seed=ss,
                     neg_mode=mode,
-                    num_epochs=2,
-                    learning_rate=1.5e-4,
+                    num_epochs=3,
+                    learning_rate=2e-4,
+                    batch_size=2,
+                    grad_accum_steps=4,
                     split_prefix="test",
                     protocol_sha256=proto_sha,
                 )
