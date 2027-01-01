@@ -14,6 +14,11 @@ from verirl import __version__
 from verirl.adapters import convert_generic_jsonl_with_report, convert_trl_jsonl_with_report
 from verirl.compare import compare_runs, write_compare_report
 from verirl.diagnostics import DiagnosticConfig, analyze_rollouts, write_report
+from verirl.policy_compare import (
+    PolicyCompareConfig,
+    compare_policy_files,
+    write_policy_comparison,
+)
 from verirl.schema import RolloutValidationError, dump_rollouts, load_rollouts
 from verirl.verifiers import (
     VALID_RECIPES,
@@ -160,7 +165,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     cmp_parser = subparsers.add_parser(
         "compare",
-        help="Compare multiple training runs on paired evaluation and diagnostic metrics.",
+        help=(
+            "Compare runs (default) or two per-item prediction sets with "
+            "'--analysis policy' for paired policy-degradation analysis."
+        ),
     )
     cmp_parser.add_argument(
         "runs",
@@ -183,6 +191,93 @@ def build_parser() -> argparse.ArgumentParser:
         dest="json_out",
         default=None,
         help="Optional structured JSON comparison output path.",
+    )
+    cmp_parser.add_argument(
+        "--analysis",
+        choices=["runs", "policy"],
+        default="runs",
+        help=(
+            "Comparison mode: legacy multi-run summaries ('runs') or item-aligned policy "
+            "degradation ('policy')."
+        ),
+    )
+    cmp_parser.add_argument(
+        "--mapping",
+        default=None,
+        help="Policy mode: YAML/JSON field mapping applied to both inputs.",
+    )
+    cmp_parser.add_argument(
+        "--baseline-mapping",
+        default=None,
+        help="Policy mode: optional mapping overriding --mapping for the baseline.",
+    )
+    cmp_parser.add_argument(
+        "--candidate-mapping",
+        default=None,
+        help="Policy mode: optional mapping overriding --mapping for the candidate.",
+    )
+    cmp_parser.add_argument(
+        "--tasks",
+        default=None,
+        help="Policy mode: task JSONL for independently scoring bare predictions.",
+    )
+    cmp_parser.add_argument(
+        "--task",
+        default=None,
+        help="Policy mode: registered evaluator plugin used with --tasks.",
+    )
+    cmp_parser.add_argument(
+        "--score-threshold",
+        type=float,
+        default=0.5,
+        help="Policy mode: threshold when the outcome is mapped from a numeric score field.",
+    )
+    cmp_parser.add_argument(
+        "--dataset",
+        default=None,
+        help="Policy mode: dataset label when inputs do not contain a dataset field.",
+    )
+    cmp_parser.add_argument(
+        "--allow-partial",
+        action="store_true",
+        help="Policy mode: report only the intersection and list all excluded keys.",
+    )
+    cmp_group = cmp_parser.add_mutually_exclusive_group()
+    cmp_group.add_argument(
+        "--pair-by-candidate-id",
+        dest="pair_by_candidate_id",
+        action="store_true",
+        default=None,
+        help="Policy mode: include candidate_id in the pairing key.",
+    )
+    cmp_group.add_argument(
+        "--ignore-candidate-id",
+        dest="pair_by_candidate_id",
+        action="store_false",
+        help="Policy mode: ignore candidate_id when pairing.",
+    )
+    cmp_parser.add_argument(
+        "--bootstrap",
+        type=int,
+        default=2000,
+        help="Policy mode: number of paired bootstrap resamples (default: 2000).",
+    )
+    cmp_parser.add_argument(
+        "--bootstrap-seed",
+        type=int,
+        default=202604,
+        help="Policy mode: deterministic bootstrap RNG seed (default: 202604).",
+    )
+    cmp_parser.add_argument(
+        "--max-samples",
+        type=int,
+        default=2,
+        help="Policy mode: representative samples retained per transition bucket (default: 2).",
+    )
+    cmp_parser.add_argument(
+        "--scope-note",
+        default="",
+        help="Policy mode: provenance/subset note printed in the report and JSON.",
     )
     subparsers.add_parser(
         "plugins",
@@ -324,6 +419,8 @@ def _cmd_train(args: argparse.Namespace) -> int:
 
 
 def _cmd_compare(args: argparse.Namespace) -> int:
+    if args.analysis == "policy":
+        return _cmd_compare_policy(args)
     try:
         report = compare_runs(args.runs, names=args.names)
         markdown = write_compare_report(report, md_path=args.out, json_path=args.json_out)
@@ -337,6 +434,68 @@ def _cmd_compare(args: argparse.Namespace) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return 1
 
+    if args.out is None:
+        print(markdown, end="")
+    return 0
+
+
+def _cmd_compare_policy(args: argparse.Namespace) -> int:
+    try:
+        if len(args.runs) != 2:
+            raise ValueError(
+                "Policy comparison requires exactly two inputs: baseline and candidate."
+            )
+        if args.names is not None and len(args.names) != 2:
+            raise ValueError("--names must provide exactly two labels in policy mode.")
+        if args.task is not None and args.tasks is None:
+            raise ValueError("--task requires --tasks in policy mode.")
+        tasks = None
+        evaluator = None
+        if args.tasks is not None:
+            tasks = load_task_examples(args.tasks)
+            if args.task is None:
+                raise ValueError(
+                    "Bare-prediction scoring requires --task together with --tasks; otherwise "
+                    "map an explicit boolean 'correct' or numeric 'score' field."
+                )
+            evaluator = get_evaluator(args.task)
+        baseline_mapping = args.baseline_mapping or args.mapping
+        candidate_mapping = args.candidate_mapping or args.mapping
+        config = PolicyCompareConfig(
+            allow_partial=args.allow_partial,
+            pair_by_candidate_id=args.pair_by_candidate_id,
+            bootstrap_resamples=args.bootstrap,
+            bootstrap_seed=args.bootstrap_seed,
+            max_samples_per_bucket=args.max_samples,
+            scope_note=args.scope_note,
+        )
+        baseline_name = args.names[0] if args.names is not None else None
+        candidate_name = args.names[1] if args.names is not None else None
+        comparison = compare_policy_files(
+            args.runs[0],
+            args.runs[1],
+            baseline_mapping=baseline_mapping,
+            candidate_mapping=candidate_mapping,
+            baseline_name=baseline_name,
+            candidate_name=candidate_name,
+            dataset=args.dataset,
+            tasks=tasks,
+            evaluator=evaluator,
+            score_threshold=args.score_threshold,
+            config=config,
+        )
+        markdown = write_policy_comparison(
+            comparison, md_path=args.out, json_path=args.json_out
+        )
+    except (
+        FileNotFoundError,
+        RolloutValidationError,
+        ValueError,
+        json.JSONDecodeError,
+        yaml.YAMLError,
+    ) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
     if args.out is None:
         print(markdown, end="")
     return 0
