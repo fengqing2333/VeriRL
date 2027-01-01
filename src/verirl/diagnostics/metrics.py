@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from collections import Counter
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass, field
@@ -10,6 +9,18 @@ from typing import Any
 
 import numpy as np
 
+from verirl.numerics import (
+    finite_fsum,
+    group_statistics,
+    require_ddof,
+    require_integer,
+    require_nonnegative_finite,
+    require_positive_finite,
+    require_real,
+    stable_mean,
+    stable_mean_std,
+    strict_json_dumps,
+)
 from verirl.schema import (
     RolloutRecord,
     RolloutValidationError,
@@ -36,16 +47,20 @@ def compute_group_advantages(
     ddof: int = 0,
 ) -> list[float]:
     """Compute standard GRPO group-normalized advantages: (R_i - mean) / (std + eps)."""
+    require_positive_finite(eps, "eps")
+    require_ddof(ddof, "ddof")
     if not rewards:
         return []
-    if ddof not in (0, 1):
-        raise ValueError(f"ddof must be 0 or 1, got {ddof}.")
     if ddof == 1 and len(rewards) < 2:
         raise ValueError("Sample standard deviation (ddof=1) requires at least two rewards.")
-    arr = np.asarray(rewards, dtype=np.float64)
-    mean = float(np.mean(arr))
-    std = float(np.std(arr, ddof=ddof))
-    return [float((val - mean) / (std + eps)) for val in arr]
+    numeric = [require_real(value, "rewards") for value in rewards]
+    _, _, advantages = group_statistics(
+        numeric,
+        eps=eps,
+        ddof=ddof,
+        name="rewards",
+    )
+    return advantages
 
 
 @dataclass(frozen=True, slots=True)
@@ -64,15 +79,25 @@ class DiagnosticConfig:
     length_outlier_ratio: float = 1.5
 
     def __post_init__(self) -> None:
-        if self.top_k < 0:
-            raise ValueError(f"top_k must be >= 0, got {self.top_k}.")
-        if self.eps <= 0.0:
-            raise ValueError(f"eps must be > 0, got {self.eps}.")
-        if self.std_ddof not in (0, 1):
-            raise ValueError(f"std_ddof must be 0 or 1, got {self.std_ddof}.")
-        if self.length_outlier_ratio <= 1.0:
+        require_integer(self.top_k, "top_k", minimum=0)
+        require_positive_finite(self.eps, "eps")
+        require_ddof(self.std_ddof, "std_ddof")
+        require_real(self.task_success_threshold, "task_success_threshold")
+        require_nonnegative_finite(self.std_tol, "std_tol")
+        require_nonnegative_finite(
+            self.aux_advantage_warn_threshold, "aux_advantage_warn_threshold"
+        )
+        require_nonnegative_finite(
+            self.gap_reward_increase_threshold, "gap_reward_increase_threshold"
+        )
+        require_nonnegative_finite(
+            self.gap_success_drop_threshold, "gap_success_drop_threshold"
+        )
+        require_nonnegative_finite(self.action_drift_threshold, "action_drift_threshold")
+        ratio = require_real(self.length_outlier_ratio, "length_outlier_ratio")
+        if ratio <= 1.0:
             raise ValueError(
-                f"length_outlier_ratio must be > 1.0, got {self.length_outlier_ratio}."
+                f"length_outlier_ratio must be > 1.0, got {ratio}."
             )
 
     def to_dict(self) -> dict[str, Any]:
@@ -406,7 +431,9 @@ class DiagnosticReport:
             "mean_total_reward": self.mean_total_reward,
             "num_steps": self.num_steps,
             "step_range": list(self.step_range),
-            "group_stats": self.group_stats.to_dict(),
+            "group_stats": (
+                self.group_stats.to_dict() if self.group_stats is not None else None
+            ),
             "total_abs_advantage": self.total_abs_advantage,
             "all_wrong_aux_abs_advantage": self.all_wrong_aux_abs_advantage,
             "aux_advantage_ratio": self.aux_advantage_ratio,
@@ -422,7 +449,7 @@ class DiagnosticReport:
         }
 
     def to_json(self, indent: int = 2) -> str:
-        return json.dumps(self.to_dict(), ensure_ascii=False, indent=indent)
+        return strict_json_dumps(self.to_dict(), context="diagnostic report", indent=indent)
 
 
 def assess_data_quality(records: Sequence[RolloutRecord]) -> DataQualitySummary:
@@ -718,13 +745,17 @@ def _compute_length_stats(
 
     return StepLengthStats(
         split_by=split_by,
-        overall_mean=float(np.mean(all_lens)),
+        overall_mean=stable_mean([int(value) for value in all_lens], name="completion_tokens"),
         overall_median=float(np.median(all_lens)),
         positive_count=len(pos_lens),
-        positive_mean=float(np.mean(pos_lens)) if pos_lens else None,
+        positive_mean=stable_mean(pos_lens, name="positive completion_tokens")
+        if pos_lens
+        else None,
         positive_median=float(np.median(pos_lens)) if pos_lens else None,
         negative_count=len(neg_lens),
-        negative_mean=float(np.mean(neg_lens)) if neg_lens else None,
+        negative_mean=stable_mean(neg_lens, name="negative completion_tokens")
+        if neg_lens
+        else None,
         negative_median=float(np.median(neg_lens)) if neg_lens else None,
     )
 
@@ -1051,7 +1082,7 @@ def _build_warnings(
 
 def _observed_mean(values: Sequence[float | None]) -> tuple[float | None, int]:
     observed = [float(value) for value in values if value is not None]
-    return (float(np.mean(observed)) if observed else None), len(observed)
+    return (stable_mean(observed, name="observed telemetry") if observed else None), len(observed)
 
 
 def _telemetry_trend(
@@ -1183,9 +1214,15 @@ def analyze_rollouts(
                 task_rewards = [float(r.task_reward) for r in g_recs if r.task_reward is not None]
                 aux_totals = [r.aux_reward_total for r in g_recs]
                 group_ddof = cfg.std_ddof if len(g_recs) > 1 else 0
-                total_std = float(np.std(total_rewards, ddof=group_ddof))
-                task_std = float(np.std(task_rewards, ddof=group_ddof))
-                aux_std = float(np.std(aux_totals, ddof=group_ddof))
+                total_mean, total_std = stable_mean_std(
+                    total_rewards, ddof=group_ddof, name="total rewards"
+                )
+                _, task_std = stable_mean_std(
+                    task_rewards, ddof=group_ddof, name="task rewards"
+                )
+                _, aux_std = stable_mean_std(
+                    aux_totals, ddof=group_ddof, name="auxiliary rewards"
+                )
                 n_task_success = sum(
                     1 for val in task_rewards if val >= cfg.task_success_threshold
                 )
@@ -1209,7 +1246,7 @@ def analyze_rollouts(
                         prompt_ids=sorted({r.prompt_id for r in g_recs}),
                         observed_records=len(g_recs),
                         declared_group_size=declared_size,
-                        mean_total_reward=float(np.mean(total_rewards)),
+                        mean_total_reward=total_mean,
                         total_reward_std=total_std,
                         task_success_count=n_task_success,
                         task_reward_std=task_std,
@@ -1231,8 +1268,17 @@ def analyze_rollouts(
                     ddof=group_ddof,
                 )
                 scaled_rewards = [
-                    (0.0 if r.task_reward is None else r.task_reward)
-                    + 0.1 * (r.total_reward - (0.0 if r.task_reward is None else r.task_reward))
+                    finite_fsum(
+                        [
+                            0.0 if r.task_reward is None else r.task_reward,
+                            0.1
+                            * (
+                                r.total_reward
+                                - (0.0 if r.task_reward is None else r.task_reward)
+                            ),
+                        ],
+                        "scaled auxiliary counterfactual",
+                    )
                     for r in g_recs
                 ]
                 scaled_advantages = compute_group_advantages(
@@ -1341,10 +1387,15 @@ def analyze_rollouts(
             _safe_ratio(eval_success_count, eval_count) if eval_count > 0 else None
         )
         mean_eval_total = (
-            float(np.mean([r.total_reward for r in eval_recs])) if eval_recs else None
+            stable_mean([r.total_reward for r in eval_recs], name="eval total rewards")
+            if eval_recs
+            else None
         )
         mean_task = (
-            float(np.mean([float(r.task_reward) for r in step_recs]))
+            stable_mean(
+                [float(r.task_reward) for r in step_recs],
+                name="task rewards",
+            )
             if task_available
             else None
         )
@@ -1372,9 +1423,13 @@ def analyze_rollouts(
                 all_wrong_aux_abs_advantage=step_all_wrong_abs,
                 aux_advantage_ratio=step_aux_ratio,
                 scaled_01x_aux_advantage_ratio=step_scaled_ratio,
-                mean_total_reward=float(np.mean([r.total_reward for r in step_recs])),
+                mean_total_reward=stable_mean(
+                    [r.total_reward for r in step_recs], name="step total rewards"
+                ),
                 mean_task_reward=mean_task,
-                mean_aux_reward=float(np.mean([r.aux_reward_total for r in step_recs])),
+                mean_aux_reward=stable_mean(
+                    [r.aux_reward_total for r in step_recs], name="step auxiliary rewards"
+                ),
                 task_pass_rate=task_pass_rate,
                 eval_count=eval_count,
                 eval_success_count=eval_success_count,
@@ -1446,7 +1501,9 @@ def analyze_rollouts(
     return DiagnosticReport(
         config=cfg,
         total_records=len(records),
-        mean_total_reward=float(np.mean([r.total_reward for r in records])),
+        mean_total_reward=stable_mean(
+            [r.total_reward for r in records], name="total rewards"
+        ),
         num_steps=len(steps_sorted),
         step_range=(steps_sorted[0], steps_sorted[-1]),
         group_stats=global_group_stats,

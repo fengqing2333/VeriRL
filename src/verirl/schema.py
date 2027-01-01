@@ -2,12 +2,18 @@
 
 from __future__ import annotations
 
-import json
-import math
 from collections.abc import Mapping, Sequence
 from dataclasses import InitVar, dataclass, field
 from pathlib import Path
 from typing import Any
+
+from verirl.numerics import (
+    atomic_write_text,
+    finite_fsum,
+    require_real,
+    strict_json_dumps,
+    strict_json_loads,
+)
 
 REQUIRED_FIELDS: tuple[str, ...] = (
     "step",
@@ -62,14 +68,12 @@ def _require_str(value: Any, name: str, *, non_empty: bool = False) -> str:
 
 
 def _require_finite_float(value: Any, name: str) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
+    try:
+        return require_real(value, name)
+    except ValueError as exc:
         raise RolloutValidationError(
-            f"Field '{name}' must be a finite number, got {type(value).__name__}."
-        )
-    result = float(value)
-    if not math.isfinite(result):
-        raise RolloutValidationError(f"Field '{name}' must be finite (not NaN/Inf), got {value!r}.")
-    return result
+            f"Field '{name}' must be finite (not NaN/Inf), got {value!r}."
+        ) from exc
 
 
 def _require_optional_finite_float(value: Any, name: str) -> float | None:
@@ -254,10 +258,19 @@ class RolloutRecord:
             )
         if strict_total_reward and not (task_reward is None and not aux_rewards):
             if weights is not None:
-                weighted_aux = sum(v * weights.get(k, 1.0) for k, v in aux_rewards.items())
+                contributions = [
+                    v * weights.get(k, 1.0) for k, v in aux_rewards.items()
+                ]
             else:
-                weighted_aux = sum(aux_rewards.values())
-            expected = (0.0 if task_reward is None else task_reward) + weighted_aux
+                contributions = list(aux_rewards.values())
+            try:
+                weighted_aux = finite_fsum(contributions, "the weighted auxiliary reward")
+                expected = finite_fsum(
+                    [0.0 if task_reward is None else task_reward, weighted_aux],
+                    "total_reward",
+                )
+            except ValueError as exc:
+                raise RolloutValidationError(str(exc)) from exc
             if abs(total_reward - expected) > tol:
                 raise RolloutValidationError(
                     f"Inconsistent 'total_reward': got {total_reward}, "
@@ -298,10 +311,13 @@ class RolloutRecord:
     def aux_reward_total(self) -> float:
         """Sum of auxiliary reward contributions, including declared component weights."""
         if self.aux_weights is None:
-            return float(sum(self.aux_rewards.values()))
-        return float(
-            sum(value * self.aux_weights.get(name, 1.0) for name, value in self.aux_rewards.items())
-        )
+            contributions = list(self.aux_rewards.values())
+        else:
+            contributions = [
+                value * self.aux_weights.get(name, 1.0)
+                for name, value in self.aux_rewards.items()
+            ]
+        return float(finite_fsum(contributions, "the weighted auxiliary reward"))
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize record into a JSON-compatible dictionary."""
@@ -391,16 +407,17 @@ class RolloutRecord:
             raise RolloutValidationError(exc.raw_message, line_number=line_number) from exc
 
 
-def load_rollouts(
+def load_rollouts_with_locations(
     path: str | Path,
     *,
     reward_tol: float = DEFAULT_REWARD_TOL,
     aux_weights: Mapping[str, float] | None = None,
     strict_total_reward: bool = True,
-) -> list[RolloutRecord]:
-    """Load and strictly validate rollout records from a UTF-8 JSONL file."""
+) -> tuple[list[RolloutRecord], list[int]]:
+    """Load records and return the physical, one-based line for each non-empty row."""
     file_path = Path(path)
     records: list[RolloutRecord] = []
+    input_lines: list[int] = []
     seen_keys: dict[tuple[int, str, str], int] = {}
 
     with file_path.open("r", encoding="utf-8") as handle:
@@ -409,10 +426,10 @@ def load_rollouts(
             if not stripped:
                 continue
             try:
-                payload = json.loads(stripped)
-            except json.JSONDecodeError as exc:
+                payload = strict_json_loads(stripped)
+            except ValueError as exc:
                 raise RolloutValidationError(
-                    f"Invalid JSON ({exc.msg}).",
+                    f"Invalid JSON ({exc}).",
                     line_number=line_number,
                 ) from exc
 
@@ -440,7 +457,25 @@ def load_rollouts(
                 )
             seen_keys[key] = line_number
             records.append(record)
+            input_lines.append(line_number)
 
+    return records, input_lines
+
+
+def load_rollouts(
+    path: str | Path,
+    *,
+    reward_tol: float = DEFAULT_REWARD_TOL,
+    aux_weights: Mapping[str, float] | None = None,
+    strict_total_reward: bool = True,
+) -> list[RolloutRecord]:
+    """Load and strictly validate rollout records from a UTF-8 JSONL file."""
+    records, _ = load_rollouts_with_locations(
+        path,
+        reward_tol=reward_tol,
+        aux_weights=aux_weights,
+        strict_total_reward=strict_total_reward,
+    )
     return records
 
 
@@ -464,11 +499,14 @@ def dump_rollouts(
             seen.add(key)
 
     file_path = Path(path)
-    file_path.parent.mkdir(parents=True, exist_ok=True)
-    with file_path.open("w", encoding="utf-8", newline="\n") as handle:
-        for record in records:
-            line = json.dumps(record.to_dict(), ensure_ascii=False, allow_nan=False)
-            handle.write(f"{line}\n")
+    lines: list[str] = []
+    for record in records:
+        try:
+            line = strict_json_dumps(record.to_dict(), context="rollout record", indent=None)
+        except ValueError as exc:
+            raise RolloutValidationError(str(exc)) from exc
+        lines.append(f"{line}\n")
+    atomic_write_text(file_path, "".join(lines))
 
 
 def group_by_step(records: Sequence[RolloutRecord]) -> dict[int, list[RolloutRecord]]:

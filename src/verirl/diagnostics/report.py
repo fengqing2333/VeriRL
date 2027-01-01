@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from verirl.diagnostics.metrics import DiagnosticReport
+from verirl.numerics import atomic_write_text, strict_json_dumps
 
 
 def _esc(text: str) -> str:
@@ -360,13 +361,11 @@ def write_report(
     json_path: str | Path | None = None,
 ) -> str:
     """Render Markdown report and optionally persist Markdown and/or JSON files."""
+    json_text = strict_json_dumps(report.to_dict(), context="diagnostic report") + "\n"
     markdown = render_markdown_report(report)
+    # Validate the full report before creating either requested artifact.
     if md_path is not None:
-        target = Path(md_path)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(markdown, encoding="utf-8", newline="\n")
+        atomic_write_text(md_path, markdown)
     if json_path is not None:
-        target = Path(json_path)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(report.to_json(indent=2), encoding="utf-8", newline="\n")
+        atomic_write_text(json_path, json_text)
     return markdown

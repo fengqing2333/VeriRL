@@ -30,7 +30,12 @@ from verirl.policy_compare import (
     compare_policy_files,
     write_policy_comparison,
 )
-from verirl.schema import RolloutValidationError, dump_rollouts, load_rollouts
+from verirl.schema import (
+    RolloutValidationError,
+    dump_rollouts,
+    load_rollouts,
+    load_rollouts_with_locations,
+)
 from verirl.verifiers import (
     VALID_RECIPES,
     build_verifier,
@@ -372,7 +377,7 @@ def _cmd_diagnose(args: argparse.Namespace) -> int:
         )
         report = analyze_rollouts(records, config=config)
         markdown = write_report(report, md_path=args.out, json_path=args.json_out)
-    except (FileNotFoundError, RolloutValidationError, ValueError) as exc:
+    except (FileNotFoundError, RolloutValidationError, ValueError, OverflowError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
 
@@ -464,19 +469,24 @@ def _cmd_convert(args: argparse.Namespace) -> int:
 
 def _cmd_audit_advantages(args: argparse.Namespace) -> int:
     try:
-        records = load_rollouts(args.rollouts)
+        records, input_lines = load_rollouts_with_locations(args.rollouts)
         config = AdvantageAuditConfig(
             eps=args.eps,
             std_ddof=args.std_ddof,
             tolerance=args.tolerance,
         )
-        report = audit_logged_advantages(records, config=config)
+        report = audit_logged_advantages(
+            records,
+            config=config,
+            source_file=Path(args.rollouts),
+            input_lines=input_lines,
+        )
         markdown = write_advantage_audit(
             report,
             md_path=args.out,
             json_path=args.json_out,
         )
-    except (FileNotFoundError, RolloutValidationError, ValueError) as exc:
+    except (FileNotFoundError, RolloutValidationError, ValueError, OverflowError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     if args.out is None:

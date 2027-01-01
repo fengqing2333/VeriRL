@@ -7,7 +7,6 @@ Missing trainer advantages stay missing and are never replaced by recomputed one
 
 from __future__ import annotations
 
-import json
 from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass
@@ -17,7 +16,16 @@ from typing import Any
 from verirl.diagnostics.metrics import (
     DataQualitySummary,
     assess_data_quality,
-    compute_group_advantages,
+)
+from verirl.numerics import (
+    atomic_write_text,
+    group_statistics,
+    require_ddof,
+    require_integer,
+    require_nonnegative_finite,
+    require_positive_finite,
+    stable_mean,
+    strict_json_dumps,
 )
 from verirl.schema import RolloutRecord
 
@@ -31,12 +39,9 @@ class AdvantageAuditConfig:
     tolerance: float = 1e-5
 
     def __post_init__(self) -> None:
-        if self.eps <= 0.0:
-            raise ValueError(f"eps must be > 0, got {self.eps}.")
-        if self.std_ddof not in (0, 1):
-            raise ValueError(f"std_ddof must be 0 or 1, got {self.std_ddof}.")
-        if self.tolerance < 0.0:
-            raise ValueError(f"tolerance must be >= 0, got {self.tolerance}.")
+        require_positive_finite(self.eps, "eps")
+        require_ddof(self.std_ddof, "std_ddof")
+        require_nonnegative_finite(self.tolerance, "tolerance")
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -94,21 +99,42 @@ class AdvantageAuditReport:
     quality: DataQualitySummary
     total_records: int
     total_groups: int
+    compared_records: int
+    records_with_logged_advantage: int
+    records_missing_logged_advantage: int
+    record_coverage: float | None
     compared_groups: int
     within_tolerance_groups: int
     groups_outside_tolerance: int
     groups_missing_logged_advantage: int
     groups_insufficient_size: int
     max_abs_deviation: float | None
+    source_file: str | None
     groups: list[AdvantageGroup]
 
     @property
-    def passed(self) -> bool | None:
+    def verdict(self) -> str:
+        """One of consistent, inconsistent, insufficient_evidence, or unavailable."""
         if not self.available:
-            return None
+            return "unavailable"
+        if self.groups_outside_tolerance > 0:
+            return "inconsistent"
         if self.groups_missing_logged_advantage or self.groups_insufficient_size:
-            return False
-        return self.compared_groups > 0 and self.groups_outside_tolerance == 0
+            return "insufficient_evidence"
+        if (
+            self.compared_groups == self.total_groups
+            and self.compared_groups > 0
+            and self.compared_records == self.total_records
+        ):
+            return "consistent"
+        return "insufficient_evidence"
+
+    @property
+    def passed(self) -> bool | None:
+        verdict = self.verdict
+        if verdict == "unavailable":
+            return None
+        return verdict == "consistent"
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -118,12 +144,18 @@ class AdvantageAuditReport:
             "quality": self.quality.to_dict(),
             "total_records": self.total_records,
             "total_groups": self.total_groups,
+            "compared_records": self.compared_records,
+            "records_with_logged_advantage": self.records_with_logged_advantage,
+            "records_missing_logged_advantage": self.records_missing_logged_advantage,
+            "record_coverage": self.record_coverage,
             "compared_groups": self.compared_groups,
             "within_tolerance_groups": self.within_tolerance_groups,
             "groups_outside_tolerance": self.groups_outside_tolerance,
             "groups_missing_logged_advantage": self.groups_missing_logged_advantage,
             "groups_insufficient_size": self.groups_insufficient_size,
             "max_abs_deviation": self.max_abs_deviation,
+            "source_file": self.source_file,
+            "verdict": self.verdict,
             "passed": self.passed,
             "groups": [group.to_dict() for group in self.groups],
         }
@@ -132,11 +164,35 @@ class AdvantageAuditReport:
 def audit_logged_advantages(
     records: Sequence[RolloutRecord],
     config: AdvantageAuditConfig | None = None,
+    *,
+    source_file: str | Path | None = None,
+    input_lines: Sequence[int] | None = None,
 ) -> AdvantageAuditReport:
     """Recompute scalar advantages and compare them with ``logged_advantage``."""
     if not records:
-        raise ValueError("Cannot audit advantages for empty records.")
+        raise ValueError("Cannot audit advantages: no records or complete groups were supplied.")
     cfg = AdvantageAuditConfig() if config is None else config
+    if input_lines is not None:
+        if len(input_lines) != len(records):
+            raise ValueError(
+                "input_lines must contain exactly one physical line number per record; "
+                f"got {len(input_lines)} for {len(records)} records."
+            )
+        for index, line in enumerate(input_lines, start=1):
+            require_integer(line, f"input_lines[{index - 1}]", minimum=1)
+        record_lines = {
+            id(record): int(line)
+            for record, line in zip(records, input_lines, strict=True)
+        }
+    else:
+        record_lines = {
+            id(record): record.source_line
+            if record.source_line is not None
+            else i + 1
+            for i, record in enumerate(records)
+        }
+    source_label = None if source_file is None else str(source_file)
+    logged_records = sum(record.logged_advantage is not None for record in records)
     quality = assess_data_quality(records)
     if not quality.group_metrics_available:
         reasons = "; ".join(
@@ -152,12 +208,17 @@ def audit_logged_advantages(
             quality=quality,
             total_records=len(records),
             total_groups=len({(r.step, r.group_id) for r in records}),
+            compared_records=0,
+            records_with_logged_advantage=logged_records,
+            records_missing_logged_advantage=len(records) - logged_records,
+            record_coverage=None,
             compared_groups=0,
             within_tolerance_groups=0,
             groups_outside_tolerance=0,
             groups_missing_logged_advantage=0,
             groups_insufficient_size=0,
             max_abs_deviation=None,
+            source_file=source_label,
             groups=[],
         )
 
@@ -167,11 +228,12 @@ def audit_logged_advantages(
 
     group_rows: list[AdvantageGroup] = []
     compared = within = outside = missing = insufficient = 0
+    compared_records = 0
     deviations: list[float] = []
     for (step, group_id), records_in_group in sorted(grouped.items()):
         records_in_group.sort(key=lambda record: record.completion_id)
         total_rewards = [record.total_reward for record in records_in_group]
-        mean = sum(total_rewards) / len(total_rewards)
+        mean = stable_mean(total_rewards, name="group total rewards")
         if cfg.std_ddof == 1 and len(records_in_group) < 2:
             group_rows.append(
                 AdvantageGroup(
@@ -197,14 +259,12 @@ def audit_logged_advantages(
             continue
 
         group_ddof = cfg.std_ddof if len(records_in_group) > 1 else 0
-        recomputed_values = compute_group_advantages(
+        mean, reward_std, recomputed_values = group_statistics(
             total_rewards,
             eps=cfg.eps,
             ddof=group_ddof,
+            name="total rewards",
         )
-        squared = sum((value - mean) ** 2 for value in total_rewards)
-        variance = squared / (len(total_rewards) - group_ddof)
-        reward_std = variance**0.5
         items: list[AdvantageItem] = []
         logged_values: list[float | None] = []
         deviations_in_group: list[float] = []
@@ -220,7 +280,7 @@ def audit_logged_advantages(
                     step=record.step,
                     group_id=record.group_id,
                     completion_id=record.completion_id,
-                    source_line=record.source_line,
+                    source_line=record_lines[id(record)],
                     task_reward=record.task_reward,
                     aux_rewards=dict(record.aux_rewards),
                     aux_reward_total=record.aux_reward_total,
@@ -247,6 +307,7 @@ def audit_logged_advantages(
             compared += 1
             within += int(group_within)
             outside += int(not group_within)
+            compared_records += len(records_in_group)
         group_rows.append(
             AdvantageGroup(
                 step=step,
@@ -272,12 +333,17 @@ def audit_logged_advantages(
         quality=quality,
         total_records=len(records),
         total_groups=len(group_rows),
+        compared_records=compared_records,
+        records_with_logged_advantage=logged_records,
+        records_missing_logged_advantage=len(records) - logged_records,
+        record_coverage=float(compared_records / len(records)) if records else None,
         compared_groups=compared,
         within_tolerance_groups=within,
         groups_outside_tolerance=outside,
         groups_missing_logged_advantage=missing,
         groups_insufficient_size=insufficient,
         max_abs_deviation=max(deviations) if deviations else None,
+        source_file=source_label,
         groups=group_rows,
     )
 
@@ -291,6 +357,19 @@ def render_advantage_audit_markdown(report: AdvantageAuditReport) -> str:
         f"- **Formula**: `(total_reward - group_mean) / "
         f"(std(ddof={report.config.std_ddof}) + eps={report.config.eps:g})`",
         f"- **Tolerance**: absolute difference `<= {report.config.tolerance:g}`",
+        f"- **Verdict**: `{report.verdict}`",
+        f"- **Source file**: `{report.source_file}`"
+        if report.source_file is not None
+        else "- **Source file**: N/A",
+        f"- **Records compared**: {report.compared_records}/{report.total_records}",
+        "- **Record coverage**: "
+        + (
+            f"{report.record_coverage:.1%}"
+            if report.record_coverage is not None
+            else "N/A"
+        ),
+        f"- **Records with logged advantage**: {report.records_with_logged_advantage}/"
+        f"{report.total_records}; missing: {report.records_missing_logged_advantage}",
         f"- **Groups compared**: {report.compared_groups}/{report.total_groups}",
         f"- **Within tolerance**: {report.within_tolerance_groups}",
         f"- **Outside tolerance**: {report.groups_outside_tolerance}",
@@ -332,7 +411,7 @@ def render_advantage_audit_markdown(report: AdvantageAuditReport) -> str:
                 ]
             )
             for item in group.items:
-                aux = json.dumps(item.aux_rewards, sort_keys=True)
+                aux = strict_json_dumps(item.aux_rewards, context="aux rewards", indent=None)
                 logged = "N/A" if item.logged_advantage is None else (
                     f"{item.logged_advantage:.9g}"
                 )
@@ -356,17 +435,11 @@ def write_advantage_audit(
     json_path: str | Path | None = None,
 ) -> str:
     """Render Markdown and optionally write Markdown/JSON audit artifacts."""
+    json_text = strict_json_dumps(report.to_dict(), context="advantage audit report") + "\n"
     markdown = render_advantage_audit_markdown(report)
+    # Serialization is validated before either artifact is created.
     if md_path is not None:
-        target = Path(md_path)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(markdown, encoding="utf-8", newline="\n")
+        atomic_write_text(md_path, markdown)
     if json_path is not None:
-        target = Path(json_path)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(
-            json.dumps(report.to_dict(), ensure_ascii=False, indent=2) + "\n",
-            encoding="utf-8",
-            newline="\n",
-        )
+        atomic_write_text(json_path, json_text)
     return markdown
