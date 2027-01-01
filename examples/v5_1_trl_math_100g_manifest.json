@@ -1,0 +1,212 @@
+{
+  "schema": "verirl-v5.1-public-real-trl-evidence",
+  "provenance": "Real local TRL GRPOTrainer run; canonical JSONL exported by VeriRL conversion.",
+  "model": {
+    "id": "Qwen/Qwen2.5-1.5B-Instruct",
+    "local_files_only": true,
+    "commit_hash": null,
+    "parameters_requiring_grad": 1089536,
+    "total_parameters": 1544803840,
+    "lora": true
+  },
+  "runtime": {
+    "python": "3.11.18",
+    "torch": "2.14.1+cu126",
+    "transformers": "5.27.1",
+    "datasets": "5.2.0",
+    "peft": "0.22.0",
+    "cuda_device": "NVIDIA GeForce RTX 4070",
+    "world_size": 1
+  },
+  "trainer": {
+    "name": "trl",
+    "version": "0.29.1",
+    "source": "trl",
+    "grpo_trainer_signature": "(self, model: 'str | PreTrainedModel | PeftModel', reward_funcs: str | transformers.modeling_utils.PreTrainedModel | collections.abc.Callable[[list, list], list[float]] | list[str | transformers.modeling_utils.PreTrainedModel | collections.abc.Callable[[list, list], list[float]]], args: trl.trainer.grpo_config.GRPOConfig | None = None, train_dataset: datasets.arrow_dataset.Dataset | datasets.iterable_dataset.IterableDataset | None = None, eval_dataset: datasets.arrow_dataset.Dataset | datasets.iterable_dataset.IterableDataset | dict[str, datasets.arrow_dataset.Dataset | datasets.iterable_dataset.IterableDataset] | None = None, processing_class: transformers.tokenization_utils_base.PreTrainedTokenizerBase | transformers.processing_utils.ProcessorMixin | None = None, reward_processing_classes: transformers.tokenization_utils_base.PreTrainedTokenizerBase | list[transformers.tokenization_utils_base.PreTrainedTokenizerBase] | None = None, callbacks: list[transformers.trainer_callback.TrainerCallback] | None = None, optimizers: tuple[torch.optim.optimizer.Optimizer | None, torch.optim.lr_scheduler.LambdaLR | None] = (None, None), peft_config: 'PeftConfig | None' = None, tools: list[collections.abc.Callable] | None = None, rollout_func: collections.abc.Callable[[list[str], 'GRPOTrainer'], dict[str, typing.Any]] | None = None, environment_factory: collections.abc.Callable[[], trl.trainer.grpo_trainer._SupportsReset] | None = None)",
+    "collector_class": "VeriRLGRPOTrainer",
+    "collector_modifies_trainer_arithmetic": false
+  },
+  "configuration": {
+    "max_steps": 25,
+    "per_device_train_batch_size": 16,
+    "gradient_accumulation_steps": 1,
+    "steps_per_generation": 1,
+    "num_generations": 4,
+    "max_completion_length": 16,
+    "learning_rate": 1e-06,
+    "beta": 0.0,
+    "loss_type": "grpo",
+    "scale_rewards": "group",
+    "multi_objective_aggregation": "sum_then_normalize",
+    "reward_weights": [
+      1.0,
+      0.25
+    ],
+    "num_iterations": 1,
+    "temperature": 1.0,
+    "top_p": 1.0,
+    "logging_steps": 1,
+    "log_completions": true,
+    "log_unique_prompts": false,
+    "seed": 17
+  },
+  "data": {
+    "origin": "Deterministic tasks authored in scripts/collect_v5_1_trl_math.py",
+    "rows": 100,
+    "columns": [
+      "prompt",
+      "prompt_id",
+      "answer"
+    ],
+    "tasks_file": "tasks.jsonl",
+    "tasks_sha256": "07be9d8f87e17995e00267c7d2e40281de4b72371871290c2be4f10adb7fcd59",
+    "rows_sha256": "2b543ce0bd0abfa94bb7d739b70b0d20560b2b4df44645ea35de6ca59ae7cd1b",
+    "task_id_prefix": "M001...",
+    "first_20_match_v5_0": true
+  },
+  "reward_columns": {
+    "task_score": "Primary verifiable reward; 1 iff the final integer equals the answer.",
+    "format_score": "Auxiliary reward; 1 iff the stripped completion is one integer."
+  },
+  "grouping": {
+    "sidecar": "verirl_groups.jsonl",
+    "sidecar_sha256": "72773708204bdd71a4b3d779383ae5d032f5a70fa427664936c14c5ac81d703f",
+    "sidecar_rows": 400,
+    "basis": "Observed _generate_and_score_completions call index, candidate offsets, and dataset prompt_id; written independently of native step tags.",
+    "changes_training_arithmetic": false
+  },
+  "training": {
+    "elapsed_seconds": 15.064091299995198,
+    "global_step": 25,
+    "peak_vram_mib": 3521.32666015625,
+    "log_history_sha256": "d7aedb9041e4499fc4a7fc24339448dcb258ddc478037f6e39265c163adfe5ab"
+  },
+  "source_native_export": {
+    "native_files": {
+      "completions_00001.parquet": "93fe9fffecad3573af5dae447160f77be6bd8783511e903167ec6dabcc05f743",
+      "completions_00002.parquet": "22f4bd09750338c06eb5a742d780b543e5b1275f5cae1f440c884cc7ad54b0b6",
+      "completions_00003.parquet": "fea90bcdd787b5f8c8cda12afa11aec205eddd9458a1bce399cf88da869465dc",
+      "completions_00004.parquet": "7a719f4032d4d9fc2f0b5e268cb1952292b3639ce795269a651db731b2110e16",
+      "completions_00005.parquet": "8c6193af52d19788e044ef5123284a70f07f1226b9e9ce1468bf42d7b019e2e3",
+      "completions_00006.parquet": "f6de113d8b9c520c42a3b90c22fa3c7c0db5a82ec9879e4de29b47cbbd18efd5",
+      "completions_00007.parquet": "b7a401daeb8e151de0757c7f6bfc99f9175b8b066d5156573d3c0adc9a8fa5a4",
+      "completions_00008.parquet": "f30e293277ea50fdeef68452c0399096afa7de17d7c9cfdf8cf3c26729a9060f",
+      "completions_00009.parquet": "ba131651840ae82005529ea429578ec2be23913237a83cd2ddc6bec938f2aa76",
+      "completions_00010.parquet": "365dc7803c401553061e805ee71e7b2c59ddec331bec9a58464810c3bfec4289",
+      "completions_00011.parquet": "b218570bd8931d21cb5bb17a5611e9944f75b4cc7abb049a40b983eacdec346d",
+      "completions_00012.parquet": "673894edf793962eb0c4bf2dbfbeff139bcbd3b882022caed96d13c5b4f0af0d",
+      "completions_00013.parquet": "85265179f808f873797baaa3595dcb083eb6596c9e52a2ee062e55271e8af9c4",
+      "completions_00014.parquet": "9e601e3a1a6b22e8754e1e0a608919972911f05eec01325f662a6b8cc3359565",
+      "completions_00015.parquet": "cfae02e133d76a0f691391d0eb5706d8acc0f4195ce5e87d18d626986bd89b59",
+      "completions_00016.parquet": "5cae3e78dc1ef1bd04f2471ef3d7edbcf6fb0d3163f5faeaf0434a249584ce2d",
+      "completions_00017.parquet": "14b3411e7bb63f2d97897d4e0412c93d1e96a9d619e35f6e1369400fcbf396a5",
+      "completions_00018.parquet": "800d236341fb57594e487bd0335e30d67a579539d3981c196ed5266fbd1ba227",
+      "completions_00019.parquet": "12908c2abb8ad3a091246add5c762554373c4a4cd310b0683aa55290ebf56dfe",
+      "completions_00020.parquet": "89d4c7701baae426c4c9739fc103a3a2a53e578f5637e5e73dcb78d2de312f4a",
+      "completions_00021.parquet": "992c0ba7ce6c4b528000a8e6d460d94b0e47e8b91bce0916ac85050da741342c",
+      "completions_00022.parquet": "03696ef5e66ab0fc8dc321fd2343e18baddc8b7ab5ae4b9727636632190713c3",
+      "completions_00023.parquet": "776fb31f3ec5263637b577dee1d752436c185f398910ce3695606612667fdfad",
+      "completions_00024.parquet": "57dff918bea3630dba132ce665800dfadeff530ae658ef5053892748f010a239",
+      "completions_00025.parquet": "c4d34c6fa2d21e6d53cb716d04a35217dd7a42051f5c59a085559e8baaa6b75d"
+    },
+    "exported_jsonl": "native_per_item.jsonl",
+    "exported_jsonl_sha256": "1e3a1d0860a96a04729e79832137a60c77e49ce1bd623958722fb52456b6bc9d",
+    "exported_rows": 400,
+    "value_policy": "Native step, rewards, and advantage are preserved without edits."
+  },
+  "public_files": {
+    "rollouts": {
+      "file": "v5_1_trl_math_100g_rollouts.jsonl",
+      "sha256": "0bb9d43dbbfee9f012094b3ad3eec054e0faf4ee7943530a50c6e1fe1323c6e6",
+      "records": 400,
+      "groups": 100
+    },
+    "independent_audit": {
+      "file": "v5_1_independent_audit.json",
+      "sha256": "21baf77f540a6b26c5a13059522228be145408d5a2fbd668d20d4457cc26bdb2"
+    },
+    "matrix": {
+      "file": "v5_1_validation_matrix.json",
+      "sha256": "1ba46fcc729aabe0f2b07009fb9dcc405a40b6143fef8e891d4061a71725c953"
+    },
+    "diagnostic_casebook_json": {
+      "file": "v5_1_diagnostic_casebook.json",
+      "sha256": "e1e47d85888c92651ec0d6d8eac4ba407bb98d34791df18f95a0d4a7b9fef8c5"
+    },
+    "diagnostic_casebook_md": {
+      "file": "v5_1_diagnostic_casebook.md",
+      "sha256": "b7e15997fe326c6aea247bd5b10e93b2d355f8f87b9f5394f0a9301d1fe474bc"
+    }
+  },
+  "measured": {
+    "result": {
+      "config_id": "A_expanded_baseline",
+      "model": "Qwen2.5-1.5B-Instruct",
+      "configuration": {
+        "max_steps": 25,
+        "per_device_train_batch_size": 16,
+        "gradient_accumulation_steps": 1,
+        "steps_per_generation": 1,
+        "num_generations": 4,
+        "max_completion_length": 16,
+        "learning_rate": 1e-06,
+        "beta": 0.0,
+        "loss_type": "grpo",
+        "scale_rewards": "group",
+        "multi_objective_aggregation": "sum_then_normalize",
+        "reward_weights": [
+          1.0,
+          0.25
+        ],
+        "num_iterations": 1,
+        "temperature": 1.0,
+        "top_p": 1.0,
+        "logging_steps": 1,
+        "log_completions": true,
+        "log_unique_prompts": false,
+        "seed": 17
+      },
+      "steps": 25,
+      "native_files": 25,
+      "native_rows": 400,
+      "sidecar_rows": 400,
+      "records": 400,
+      "complete_groups": 100,
+      "unique_prompt_ids": 100,
+      "unique_prompt_repetitions": 1.0,
+      "audit": {
+        "verdict": "consistent",
+        "compared_groups": 100,
+        "compared_records": 400,
+        "max_abs_deviation": 3.373308410381526e-08,
+        "tolerance": 1e-05
+      },
+      "independent_audit": {
+        "verdict_passed": true,
+        "total_groups": 100,
+        "max_abs_deviation": 3.373308410381526e-08,
+        "mean_abs_deviation": 1.2713692322530169e-09,
+        "deviation_quantiles": {
+          "p50": 0.0,
+          "p90": 6.7876115283915794e-09,
+          "p95": 6.806142316406749e-09,
+          "p99": 9.439487858031725e-09,
+          "max": 3.373308410381526e-08
+        },
+        "failed_items": 0
+      },
+      "diagnostic": {
+        "total_groups": 100,
+        "total_zero_var_groups": 83,
+        "all_wrong_aux_var_groups": 3,
+        "independent_eval_labels": 0
+      },
+      "training": {
+        "elapsed_seconds": 15.064091299995198,
+        "peak_vram_mib": 3521.32666015625
+      }
+    },
+    "total_training_elapsed_seconds_all_matrix_runs": 42.96561440000369
+  },
+  "scope_limit": "Authored public math tasks and generated model text. No independent eval_success labels. One model/GPU configuration family plus a second cached model; not a training-quality claim, second-model review, or verl validation."
+}

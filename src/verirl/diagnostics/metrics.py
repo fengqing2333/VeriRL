@@ -582,6 +582,41 @@ def assess_data_quality(records: Sequence[RolloutRecord]) -> DataQualitySummary:
             native_order_groups,
         )
 
+    observed_sidecar_groups = [
+        record
+        for record in records
+        if isinstance(record.metadata.get("native_grouping"), dict)
+        and record.metadata["native_grouping"].get("basis")
+        == "observed_generation_batch_sidecar"
+    ]
+    if observed_sidecar_groups:
+        verified = all(
+            record.metadata["native_grouping"].get("provenance_verified") is True
+            for record in observed_sidecar_groups
+        )
+        add(
+            "GROUPING_FROM_OBSERVED_SIDECAR",
+            "info",
+            f"{len(observed_sidecar_groups)}/{len(records)} records use group IDs from "
+            "a separately recorded generation-batch sidecar that was joined one-to-one "
+            "to native rows. The sidecar does not supply gradient or token-level data."
+            + (
+                " The producer logging schedule was verified from provenance."
+                if verified
+                else " No provenance manifest verified the producer logging schedule."
+            ),
+            observed_sidecar_groups,
+        )
+        if not verified:
+            add(
+                "NATIVE_SCHEDULE_UNVERIFIED",
+                "warning",
+                "The generation sidecar was supplied without a verified provenance "
+                "manifest, so the logging schedule and full generation-batch coverage "
+                "remain unverified.",
+                observed_sidecar_groups,
+            )
+
     groups: dict[tuple[int, str], list[RolloutRecord]] = {}
     group_steps: dict[str, set[int]] = {}
     for record in records:
@@ -952,8 +987,8 @@ def _build_warnings(
                 title="All-wrong auxiliary-variance groups detected (GRPO scale invariance)",
                 detail=(
                     f"{group_stats.all_wrong_aux_var_groups}/{group_stats.total_groups} groups "
-                    f"({group_stats.all_wrong_aux_var_rate:.1%}) have zero task success/variance "
-                    f"but non-zero auxiliary reward variance, contributing "
+                    f"({group_stats.all_wrong_aux_var_rate:.1%}) have no task success but "
+                    f"non-zero auxiliary reward variance, contributing "
                     f"{aux_advantage_ratio:.1%} of total |A_i|. "
                     f"Because standard GRPO divides by (sigma_R + eps), scaling aux weights "
                     f"down by 0.1x still yields {scaled_01x_aux_advantage_ratio:.1%} of total "
@@ -1230,9 +1265,7 @@ def analyze_rollouts(
                 is_task_zero_var = task_std <= cfg.std_tol
                 is_all_wrong_aux_var = (
                     n_task_success == 0
-                    and is_task_zero_var
                     and aux_std > cfg.std_tol
-                    and total_std > cfg.std_tol
                 )
                 is_effective_contrast = 0 < n_task_success < len(g_recs)
                 declared_sizes = {r.group_size for r in g_recs}

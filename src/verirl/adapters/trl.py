@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from verirl.adapters.report import ConversionReport, ConversionResult
+from verirl.numerics import strict_json_loads
 from verirl.schema import RolloutRecord, RolloutValidationError, dump_rollouts, load_rollouts
 
 # Names that are unambiguous enough for backward-compatible automatic detection.
@@ -1133,17 +1134,17 @@ def convert_trl_jsonl_with_report(
             if not stripped:
                 continue
             try:
-                obj = json.loads(stripped)
-            except json.JSONDecodeError as exc:
+                obj = strict_json_loads(stripped)
+            except ValueError as exc:
                 if not skip_invalid:
                     raise RolloutValidationError(
-                        f"Invalid JSON ({exc.msg}).", line_number=line_number
+                        f"Invalid JSON ({exc}).", line_number=line_number
                     ) from exc
                 report.source_records += 1
                 report.skipped_records += 1
                 report.warn(
                     "SKIPPED_RECORD",
-                    f"Skipped invalid JSON: {exc.msg}",
+                    f"Skipped invalid JSON: {exc}",
                     line_number=line_number,
                 )
                 continue

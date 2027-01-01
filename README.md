@@ -1,12 +1,24 @@
 # VeriRL
 
-**Current release** `v5.0.0` · [V5 TRL Guide](docs/V5_trl_GUIDE.md) · [V5 Acceptance](docs/V5_ACCEPTANCE.md) · [V4.5 Guide](docs/V4_5_GUIDE.md) · [V4.5 Acceptance](docs/V4_5_ACCEPTANCE.md) · [v4.0 Research Report](docs/EXPERIMENTS_V4.md) · [v4.3 Pre-Registered Protocol](docs/V4_PROTOCOL.md) · [v4 Proposal (中文)](docs/ROADMAP_V4.md) · [v3.0 Report](docs/EXPERIMENTS_V3.md) · [v3.2 Protocol](docs/V3_PROTOCOL.md) · [v2.1 Report](docs/EXPERIMENTS_V2_1.md) · [v2.0 Report](docs/EXPERIMENTS_V2.md) · [v1.0 Report](docs/EXPERIMENTS.md)
+**Current release** `v5.1.0` · [V5.1 Guide](docs/V5_1_TRL_GUIDE.md) · [V5.1 Validation](docs/V5_1_VALIDATION.md) · [V5.1 Acceptance](docs/V5_1_ACCEPTANCE.md) · [V5.0 Guide](docs/V5_trl_GUIDE.md) · [V4.5 Guide](docs/V4_5_GUIDE.md) · [V4.5 Acceptance](docs/V4_5_ACCEPTANCE.md) · [v4.0 Research Report](docs/EXPERIMENTS_V4.md) · [v4.3 Pre-Registered Protocol](docs/V4_PROTOCOL.md) · [v4 Proposal (中文)](docs/ROADMAP_V4.md) · [v3.0 Report](docs/EXPERIMENTS_V3.md) · [v3.2 Protocol](docs/V3_PROTOCOL.md) · [v2.1 Report](docs/EXPERIMENTS_V2_1.md) · [v2.0 Report](docs/EXPERIMENTS_V2.md) · [v1.0 Report](docs/EXPERIMENTS.md)
 
 **Framework-agnostic RLVR Reward Hacking Diagnostics, Pluggable Verifier/Evaluator Auditing, and Transparent Single-GPU PyTorch Post-Training.**
 
 **VeriRL** is a lightweight, white-box toolkit for **Reinforcement Learning with Verifiable Rewards (RLVR)** — designed to run diagnostics and verifier audits on **pure CPU** (zero GPU/PyTorch required) and full **SFT / Online DPO / GRPO / Dr.GRPO / Correctness-Aware GRPO** post-training on a single consumer **12 GB GPU (RTX 4070)**.
 
-## What's New in V5.0.0
+## What's New in V5.1.0
+
+- **Fail-closed numeric validation**: NaN/Infinity, wrong types, non-positive epsilon, negative tolerance, unsupported `std_ddof`, overflowing totals/statistics, and non-standard JSON constants are rejected across Python API, CLI, config, and serialization boundaries. Zero tolerance remains valid. Invalid parameters produce no report artifact.
+- **Honest audit verdicts and coverage**: `consistent`, `inconsistent`, `insufficient_evidence`, and `unavailable` are distinct. Reports include record/group coverage, missing logged-advantage counts, input file and physical line, and per-candidate recomputation. Total-only rows, inferred groups, zero groups, and missing advantages never silently pass.
+- **Group reconstruction you can inspect**: the installed TRL `0.29.1` logging deque and schedule contract are tested. A real `logging_steps=2` run with 40 generated but only 20 logged groups is refused through its provenance manifest. An optional observed generation-batch sidecar supplies true group/prompt IDs and is verified row-for-row against native values. A sidecar can disambiguate repeated rendered prompts; an unsupported schedule cannot be rescued by it.
+- **Expanded real TRL evidence**: Qwen2.5-1.5B-Instruct + LoRA on the local RTX 4070 produced **100 complete groups / 400 candidates** in 25 steps; all 100 groups matched the trainer's advantages with maximum absolute deviation `3.37e-8` under the fixed `1e-5` tolerance. Auxiliary weights `0.10` and `1.00`, `scale_rewards="none"` and `"batch"`, and a Qwen2.5-0.5B second-model run also passed the corresponding independent audits.
+- **Natural diagnostic case**: three of 100 real groups had no task success but non-zero auxiliary format variance. The tool flags them as reward-shaping signals, with raw completions, rewards, recomputed/logged advantages, and native source rows preserved in [the public casebook](examples/v5_1_diagnostic_casebook.md). All-correct, mixed, all-wrong-equal-auxiliary, synthetic-negative, recall, and evidence-gap controls are documented separately. No independent `eval_success` labels exist, so no reward-hacking claim is made.
+- **Large-log evidence**: explicitly synthetic 10k-row and 100k-row logs completed the CPU load → diagnose → audit → serialize path in about 3.6 s / 39.2 s with about 146 MiB / 1.07 GiB peak working set and stable report digests across three runs. This is separate from real framework evidence.
+- **Release safeguards**: independent `math`/PyArrow audit (no VeriRL/Torch/TRL import), strict JSON input/output, full regression coverage, and standalone wheel validation. `verl`, multi-rank, vLLM, tools, multimodal, and other TRL versions remain explicitly unverified.
+
+See the [V5.1 Guide](docs/V5_1_TRL_GUIDE.md), [Validation report](docs/V5_1_VALIDATION.md), [Acceptance report](docs/V5_1_ACCEPTANCE.md), and [real-data manifest](examples/v5_1_trl_math_100g_manifest.json).
+
+### V5.0.0 delivery (retained)
 
 - **Verified native TRL path**: TRL `0.29.1` `GRPOTrainer(log_completions=True)` writes per-completion parquet files with reward-function values and the trainer's actual scalar `advantage`. `verirl convert --adapter trl-native` retains those values, provenance, and explicit reward mappings; JSONL export conversion works in the base CPU install.
 - **Trainer-versus-Verilog advantage audit**: `verirl audit-advantages` compares the trainer's advantage with a documented scalar recomputation using configurable standard-deviation correction and epsilon. A real 5-step Qwen2.5-1.5B-Instruct run produced 20 complete groups / 80 rows; all 20 groups agreed with an independent `math`-module recomputation within `1e-5` (maximum absolute difference `9.44e-9`).
@@ -55,7 +67,7 @@ uv sync --dev --extra train
 
 ## Quickstart
 
-All `v45_*` and `v5_generic_*` fixtures are explicitly synthetic. `examples/v5_trl_math_native.jsonl` is a value-preserving export of a real local TRL run on authored public math tasks; it is not synthetic framework output. See its [manifest](examples/v5_trl_math_manifest.json).
+All `v45_*` and `v5_generic_*` fixtures are explicitly synthetic. `examples/v5_trl_math_native.jsonl` and the `v5_1_*` rollouts are value-preserving/canonical exports of real local TRL runs on authored public math tasks; they are not synthetic framework output. See their [V5 manifest](examples/v5_trl_math_manifest.json) and [V5.1 manifest](examples/v5_1_trl_math_100g_manifest.json).
 
 ### 0. V5 Native TRL Workflow (CPU, bundled public sample)
 
@@ -74,6 +86,29 @@ uv run verirl diagnose runs/v5_demo/rollouts.jsonl \
 ```
 
 Expected: 20 groups / 80 rows, all 20 logged advantages within tolerance, and a traceable group index. The bundled file is a JSONL export; passing a native `completions/` directory directly also works where optional `pandas`/`pyarrow` are installed.
+
+### 0.05 V5.1 Validated Real-Data Workflow (CPU, 100 groups)
+
+`examples/v5_1_trl_math_100g_rollouts.jsonl` contains 400 canonical rows from
+the real 25-step TRL run. Diagnose or audit it without Torch, pandas, or
+parquet:
+
+```bash
+uv run verirl diagnose examples/v5_1_trl_math_100g_rollouts.jsonl \
+  --eps 0.0001 --std-ddof 1 \
+  --out runs/v51_demo/diagnostic.md --json runs/v51_demo/diagnostic.json
+uv run verirl audit-advantages examples/v5_1_trl_math_100g_rollouts.jsonl \
+  --eps 0.0001 --std-ddof 1 --tolerance 0.00001 --normalization group \
+  --out runs/v51_demo/audit.md --json runs/v51_demo/audit.json
+```
+
+Expected: 100/100 groups consistent and 3 natural all-wrong auxiliary-variance
+groups. The [V5.1 casebook](examples/v5_1_diagnostic_casebook.md) shows one
+group's generated answers and evidence; [the validation matrix](examples/v5_1_validation_matrix.json)
+records every real configuration and the rejected `logging_steps=2` run. To
+verify raw native parquet with provenance and an observed group sidecar, use
+`verirl convert --adapter trl-native --group-sidecar ...`; see the
+[guide](docs/V5_1_TRL_GUIDE.md).
 
 ### 0.1 Two V4.5 Workflows (CPU, bundled synthetic examples)
 
@@ -279,6 +314,11 @@ VeriRL/
 │   ├── v5_trl_math_native.jsonl             # Real TRL native per-completion export (authored tasks)
 │   ├── v5_generic_qa_synthetic.jsonl        # Synthetic second task with different field names
 │   ├── v5_generic_qa_mapping.yaml           # Explicit generic field mapping
+│   ├── v5_1_trl_math_100g_rollouts.jsonl    # Real TRL 100-group canonical evidence
+│   ├── v5_1_diagnostic_casebook.{md,json}   # Natural anomaly, controls, evidence gaps
+│   ├── v5_1_validation_matrix.json          # Measured configurations and refusal result
+│   ├── v5_1_independent_audit.json          # Independent math/parquet audit
+│   ├── v5_1_trl_math_100g_manifest.json     # Producer/config/hash scope
 │   ├── tool_use_predictions_demo.jsonl      # Synthetic Tool-Use multi-step predictions
 │   ├── text_to_sql_tasks.jsonl              # Synthetic single-DB vs multi-DB SQL tasks
 │   ├── text_to_sql_predictions_demo.jsonl   # Synthetic SQL predictions (false-positive demo)
@@ -296,6 +336,7 @@ VeriRL/
 │   ├── compare.py                # Multi-run paired comparison & win/tie/loss reporting
 │   ├── policy_compare.py         # Item-aligned policy degradation, transitions & cluster intervals
 │   ├── schema.py                 # Strict RolloutRecord JSONL protocol
+│   ├── numerics.py               # Finite validation, stable statistics, strict JSON
 │   └── train_runner.py           # YAML-driven single-GPU training runner
 └── tests/                        # CPU-safe unit & integration suite (torch-optional guards)
 ```

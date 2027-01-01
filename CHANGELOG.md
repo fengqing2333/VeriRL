@@ -2,6 +2,88 @@
 
 All notable changes to `VeriRL` will be documented in this file.
 
+## [5.1.0] - 2027-01-02
+
+### Added
+- **Fail-closed numeric and evidence boundaries**:
+  - Added `verirl.numerics` with finite real/integer validation, strict standard
+    error correction, stable group mean/std, finite summation, standards-only
+    JSON parsing/serialization, and atomic writes.
+  - `audit-advantages` and diagnostics now reject NaN/Infinity, invalid types,
+    non-positive epsilon, negative tolerance, unsupported `std_ddof`,
+    impossible arithmetic overflow, and non-standard JSON constants. Zero
+    tolerance remains valid. Invalid parameters leave no report artifacts.
+  - Audit reports distinguish `consistent`, `inconsistent`,
+    `insufficient_evidence`, and `unavailable`, report record/group coverage
+    and missing logged advantages, and include physical input lines plus source
+    file. Schema weighted totals are checked for finite intermediates.
+  - Numeric input constants are rejected in canonical JSONL, generic mapping,
+    and legacy TRL adapters. Report JSON is validated before either artifact is
+    written.
+- **TRL 0.29.1 grouping contract and sidecars**:
+  - Documented/tested the native `_logs` deque and logging schedule behavior.
+    Provenance manifests are auto-discovered for run directories and verified;
+    schedules other than one generation batch per logged step are refused.
+  - Added `--native-provenance` and `--group-sidecar`. The optional observed
+    generation-batch sidecar supplies group ID, prompt ID, batch/group/candidate
+    indices and is validated one-to-one against native prompts, completions,
+    every reward, and trainer advantages. It can disambiguate repeated rendered
+    prompts; it cannot override an unsupported schedule.
+  - Diagnostics disclose sidecar grouping and withhold assurance when no
+    provenance verified the schedule.
+- **Reward normalization coverage**:
+  - `audit-advantages --normalization group|batch|none` supports the verified
+    TRL 0.29.1 `sum_then_normalize` modes. Batch mode uses per-step (generation
+    batch) standard deviation; `none` still subtracts the group mean.
+  - Added independent `scripts/audit_v5_1_advantages.py` using only Python
+    `math` and PyArrow, validating sidecars and reporting per-item deviations,
+    quantiles, failed rows, and coverage.
+- **Real training evidence**:
+  - Added `scripts/collect_v5_1_trl_math.py`: 100 deterministic authored
+    questions (first 20 match V5.0), explicit weight/scaling/logging controls,
+    real TRL training, observed sidecar, hashes, and expanded provenance.
+  - A: Qwen2.5-1.5B-Instruct + LoRA, RTX 4070, 25 steps, 100 groups/400 rows;
+    both production and independent audits agree 100/100, maximum absolute
+    deviation `3.373308410381526e-08`.
+  - B1/B2: auxiliary weights `0.10`/`1.00`, 20 groups each, both consistent.
+    C1/C2: `none`/`batch` scaling, 20 groups each, both consistent.
+  - D: real `logging_steps=2`, 10 steps, 40 generated vs only 20 logged groups;
+    the real provenance manifest is refused (exit 1, no output).
+  - E: real Qwen2.5-0.5B-Instruct + LoRA, 20 groups, independent audit
+    consistent with maximum deviation `6.540461683357535e-08`.
+  - Public compact evidence: `examples/v5_1_trl_math_100g_rollouts.jsonl`,
+    producer manifest, independent audit, validation matrix, and diagnostic
+    casebook.
+- **Diagnostic recall and controls**:
+  - All-wrong auxiliary-variance detection now covers varying failed primary
+    rewards below the success gate, not only constant-zero task rewards.
+  - `scripts/validate_v5_1_diagnostics.py` documents a natural flagged group
+    with raw completions/rewards/advantages/source, real and synthetic negative
+    controls, a recall regression, missing-label evidence gaps, partial
+    advantage evidence, and fixed-text weight `0.25 → 0.025 → 0` counterfactuals.
+- **Performance and release validation**:
+  - `scripts/benchmark_v5_1.py` benchmarks explicitly synthetic 10k/100k logs.
+    Three runs each yielded stable report digests; 100k rows take about 39.2 s
+    with about 1.07 GiB peak working set on the recorded local CPU environment.
+  - Added `docs/V5_1_VALIDATION.md`, `docs/V5_1_TRL_GUIDE.md`, and
+    `docs/V5_1_ACCEPTANCE.md`; updated README and version to `5.1.0`.
+
+### Limits
+- `verl`, multi-rank/vLLM/tools/multimodal paths, and TRL versions other than
+  `0.29.1` remain unverified. No real authorized `verl` trajectory was
+  available; no synthetic substitute is claimed.
+- Native completions still lack tokenizer-exact counts, finish/truncation
+  reasons, independent evaluation labels, and per-candidate
+  KL/entropy/clipping. Scalar advantages are not gradients.
+
+### Tests
+- Full CPU regression: **344 passed**, one third-party PEFT/Transformers warning;
+  Ruff passed. Added reject-before-write numeric/parameter/serialization tests,
+  parity against an independent expected implementation, normalization-mode
+  tests, group reconstruction/provenance/sidecar tests, TRL schedule rejection,
+  diagnostic sensitivity/specificity/evidence-gap tests, benchmark tool tests,
+  and installed-wheel correctness/corruption/invalid-parameter checks.
+
 ## [5.0.0] - 2027-01-01
 
 ### Added

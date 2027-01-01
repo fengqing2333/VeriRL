@@ -164,6 +164,22 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Optional native TRL version recorded in per-record provenance metadata.",
     )
+    conv_parser.add_argument(
+        "--native-provenance",
+        default=None,
+        help=(
+            "TRL provenance JSON used to verify the single-generation-batch logging "
+            "schedule. Auto-discovered as provenance.json for directory inputs."
+        ),
+    )
+    conv_parser.add_argument(
+        "--group-sidecar",
+        default=None,
+        help=(
+            "Optional JSONL of observed generation-batch group IDs for native TRL rows; "
+            "validated one-to-one against prompts, completions, rewards, and advantages."
+        ),
+    )
 
     adv_parser = subparsers.add_parser(
         "audit-advantages",
@@ -195,6 +211,15 @@ def build_parser() -> argparse.ArgumentParser:
         type=float,
         default=1e-5,
         help="Maximum absolute numeric difference treated as agreement (default: 1e-5).",
+    )
+    adv_parser.add_argument(
+        "--normalization",
+        choices=["group", "batch", "none"],
+        default="group",
+        help=(
+            "TRL sum_then_normalize reward scaling: group std, batch std, or none "
+            "(group mean is still subtracted in all modes; default: group)."
+        ),
     )
 
     eval_parser = subparsers.add_parser(
@@ -426,8 +451,14 @@ def _cmd_convert(args: argparse.Namespace) -> int:
                 num_generations=args.num_generations,
                 aux_reward_weights=_parse_aux_reward_weights(args.aux_reward_weight),
                 trainer_version=args.trainer_version,
+                provenance_path=args.native_provenance,
+                sidecar_path=args.group_sidecar,
             )
         else:
+            if args.native_provenance is not None or args.group_sidecar is not None:
+                raise ValueError(
+                    "--native-provenance and --group-sidecar apply only to --adapter trl-native."
+                )
             result = convert_generic_jsonl_with_report(
                 args.input,
                 args.out,
@@ -474,6 +505,7 @@ def _cmd_audit_advantages(args: argparse.Namespace) -> int:
             eps=args.eps,
             std_ddof=args.std_ddof,
             tolerance=args.tolerance,
+            normalization=args.normalization,
         )
         report = audit_logged_advantages(
             records,

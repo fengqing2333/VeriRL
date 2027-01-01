@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import math
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
@@ -12,6 +11,7 @@ from typing import Any
 import yaml
 
 from verirl.adapters.report import ConversionReport, ConversionResult
+from verirl.numerics import strict_json_loads
 from verirl.schema import DEFAULT_REWARD_TOL, RolloutRecord, RolloutValidationError, dump_rollouts
 
 _MISSING = object()
@@ -562,7 +562,10 @@ def convert_generic_jsonl_with_report(
                 continue
             report.source_records += 1
             try:
-                obj = json.loads(stripped)
+                try:
+                    obj = strict_json_loads(stripped)
+                except ValueError as exc:
+                    raise RolloutValidationError(f"Invalid JSON ({exc}).") from exc
                 if not isinstance(obj, Mapping):
                     raise RolloutValidationError(
                         f"Expected a JSON object per line, got {type(obj).__name__}."
@@ -582,18 +585,6 @@ def convert_generic_jsonl_with_report(
                         f"Duplicate primary key (step={key[0]}, group_id={key[1]!r}, "
                         f"completion_id={key[2]!r}); first seen on line {seen[key]}."
                     )
-            except json.JSONDecodeError as exc:
-                if not skip_invalid:
-                    raise RolloutValidationError(
-                        f"Invalid JSON ({exc.msg}).", line_number=line_number
-                    ) from exc
-                report.skipped_records += 1
-                report.warn(
-                    "SKIPPED_RECORD",
-                    f"Skipped invalid JSON: {exc.msg}",
-                    line_number=line_number,
-                )
-                continue
             except RolloutValidationError as exc:
                 if not skip_invalid:
                     if exc.line_number is not None:

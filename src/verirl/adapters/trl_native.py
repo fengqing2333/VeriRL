@@ -14,13 +14,17 @@ with the standard library; reading parquet requires optional ``pandas`` and
 from __future__ import annotations
 
 import hashlib
-import json
 import math
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
 from verirl.adapters.report import ConversionReport, ConversionResult
+from verirl.numerics import (
+    finite_fsum,
+    require_integer,
+    strict_json_loads,
+)
 from verirl.schema import RolloutRecord, dump_rollouts
 
 _NATIVE_RESERVED = {
@@ -41,6 +45,14 @@ _NATIVE_RESERVED = {
     "_native_source_row",
     "_trainer_version",
 }
+
+_VERIFIED_TRL_VERSION = "0.29.1"
+_SINGLE_BATCH_FIELDS = (
+    "logging_steps",
+    "gradient_accumulation_steps",
+    "steps_per_generation",
+    "num_iterations",
+)
 
 
 def _finite_number(value: Any, name: str) -> float:
@@ -65,15 +77,245 @@ def _read_jsonl(path: Path) -> list[dict[str, Any]]:
             if not line.strip():
                 continue
             try:
-                payload = json.loads(line)
-            except json.JSONDecodeError as exc:
-                raise ValueError(f"{path.name}:{line_number}: invalid JSON ({exc.msg}).") from exc
+                payload = strict_json_loads(line)
+            except ValueError as exc:
+                raise ValueError(
+                    f"{path.name}:{line_number}: invalid JSON ({exc})."
+                ) from exc
             if not isinstance(payload, dict):
                 raise ValueError(f"{path.name}:{line_number}: expected a JSON object.")
             payload["_source_line"] = line_number
             payload.setdefault("_native_source_file", path.name)
             payload.setdefault("_native_source_row", line_number - 1)
             rows.append(payload)
+    return rows
+
+
+def _discover_provenance(input_path: str | Path, explicit: str | Path | None) -> Path | None:
+    if explicit is not None:
+        path = Path(explicit)
+        if not path.is_file():
+            raise FileNotFoundError(f"Native TRL provenance file does not exist: {path}")
+        return path
+    path = Path(input_path)
+    if not path.is_dir():
+        return None
+    candidates = [path / "provenance.json"]
+    if path.name == "completions":
+        candidates.append(path.parent / "provenance.json")
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def _validate_single_batch_provenance(
+    payload: Mapping[str, Any],
+    *,
+    requested_num_generations: int,
+    source_name: str,
+) -> dict[str, Any]:
+    """Verify the installed TRL contract for one generation batch per logged step."""
+    trainer = payload.get("trainer")
+    if not isinstance(trainer, Mapping):
+        raise ValueError(f"{source_name}: missing 'trainer' object in native provenance.")
+    if trainer.get("name") not in (None, "trl"):
+        raise ValueError(f"{source_name}: provenance trainer is not TRL.")
+    version = trainer.get("version")
+    if version != _VERIFIED_TRL_VERSION:
+        raise ValueError(
+            f"{source_name}: native provenance trainer version {version!r} is not the "
+            f"verified TRL {_VERIFIED_TRL_VERSION}."
+        )
+    configuration = payload.get("configuration")
+    if not isinstance(configuration, Mapping):
+        raise ValueError(f"{source_name}: missing 'configuration' object in native provenance.")
+    missing = [name for name in _SINGLE_BATCH_FIELDS if name not in configuration]
+    if missing:
+        raise ValueError(
+            f"{source_name}: native provenance cannot verify the logging schedule; "
+            f"missing configuration fields {missing}."
+        )
+    values: dict[str, int] = {}
+    unsupported: list[str] = []
+    for name in _SINGLE_BATCH_FIELDS:
+        value = require_integer(configuration[name], name, minimum=1)
+        values[name] = value
+        if value != 1:
+            unsupported.append(f"{name}={value}")
+    if unsupported:
+        raise ValueError(
+            f"{source_name}: unsupported TRL logging schedule ({', '.join(unsupported)}). "
+            "TRL 0.29.1 keeps a bounded deque of the latest generation batch and tags all "
+            "logged rows with the current step; multiple generation batches can share or "
+            "be evicted before a logged step. The native adapter refuses to infer groups "
+            "unless exactly one generation batch per logged step is verified."
+        )
+    configured_generations = configuration.get("num_generations")
+    if configured_generations is not None:
+        generations = require_integer(
+            configured_generations, "num_generations", minimum=2
+        )
+        if generations != requested_num_generations:
+            raise ValueError(
+                f"{source_name}: num_generations={generations} in provenance does not "
+                f"match the requested {requested_num_generations}."
+            )
+    runtime = payload.get("runtime", {})
+    if isinstance(runtime, Mapping):
+        for key in ("world_size", "num_processes"):
+            if key in runtime:
+                processes = require_integer(runtime[key], f"runtime.{key}", minimum=1)
+                if processes != 1:
+                    raise ValueError(
+                        f"{source_name}: native provenance reports {processes} processes; "
+                        "multi-rank contiguous row-order reconstruction is not supported."
+                    )
+    if configuration.get("log_unique_prompts") is True:
+        raise ValueError(
+            f"{source_name}: log_unique_prompts=True deduplicates candidates and cannot "
+            "provide complete sampling groups."
+        )
+    return {
+        "version": version,
+        "verified": True,
+        "source": source_name,
+        "logging_steps": values["logging_steps"],
+        "gradient_accumulation_steps": values["gradient_accumulation_steps"],
+        "steps_per_generation": values["steps_per_generation"],
+        "num_iterations": values["num_iterations"],
+    }
+
+
+def _load_sidecar(
+    path: str | Path,
+    *,
+    num_generations: int,
+    reward_columns: Sequence[str],
+    native_rows: Sequence[Mapping[str, Any]],
+) -> list[dict[str, Any]]:
+    """Validate observed generation-batch IDs and join them one-to-one to native rows."""
+    sidecar_path = Path(path)
+    if not sidecar_path.is_file():
+        raise FileNotFoundError(f"Native group sidecar does not exist: {sidecar_path}")
+    rows: list[dict[str, Any]] = []
+    with sidecar_path.open("r", encoding="utf-8") as handle:
+        for line_number, line in enumerate(handle, start=1):
+            if not line.strip():
+                continue
+            try:
+                row = strict_json_loads(line)
+            except ValueError as exc:
+                raise ValueError(
+                    f"{sidecar_path.name}:{line_number}: invalid sidecar JSON ({exc})."
+                ) from exc
+            if not isinstance(row, dict):
+                raise ValueError(f"{sidecar_path.name}:{line_number}: expected a JSON object.")
+            rows.append(row)
+    if len(rows) != len(native_rows):
+        raise ValueError(
+            f"Group sidecar record count ({len(rows)}) does not match native row count "
+            f"({len(native_rows)}). Missing, evicted, or repeated generation batches cannot "
+            "be joined uniquely; no group computation is claimed."
+        )
+
+    seen_groups: set[str] = set()
+    closed_groups: set[str] = set()
+    group_summaries: dict[str, tuple[str, str, int]] = {}
+    for index, row in enumerate(rows):
+        line = index + 1
+        if require_integer(row.get("schema_version"), "schema_version") != 1:
+            raise ValueError(f"Sidecar row {line}: unsupported schema_version.")
+        batch = require_integer(
+            row.get("generation_batch_index"), "generation_batch_index", minimum=0
+        )
+        group_index = require_integer(row.get("group_index"), "group_index", minimum=0)
+        candidate = require_integer(row.get("candidate_index"), "candidate_index", minimum=0)
+        if candidate >= num_generations:
+            raise ValueError(f"Sidecar row {line}: candidate_index={candidate} exceeds group size.")
+        group_id = row.get("group_id")
+        prompt_id = row.get("prompt_id")
+        if not isinstance(group_id, str) or not group_id.strip():
+            raise ValueError(f"Sidecar row {line}: group_id must be a non-empty string.")
+        if not isinstance(prompt_id, str) or not prompt_id.strip():
+            raise ValueError(f"Sidecar row {line}: prompt_id must be a non-empty string.")
+        if not isinstance(row.get("prompt"), str) or not isinstance(row.get("completion"), str):
+            raise ValueError(f"Sidecar row {line}: prompt and completion must be strings.")
+        if group_id in closed_groups:
+            raise ValueError(f"Sidecar row {line}: group {group_id!r} is not contiguous.")
+        if group_id not in seen_groups:
+            if group_id in group_summaries:
+                raise ValueError(f"Sidecar row {line}: duplicate group {group_id!r}.")
+            seen_groups.add(group_id)
+            group_summaries[group_id] = (prompt_id, row["prompt"], batch * 10**6 + group_index)
+        else:
+            summary = group_summaries[group_id]
+            if summary[0] != prompt_id or summary[1] != row["prompt"]:
+                raise ValueError(f"Sidecar row {line}: group {group_id!r} mixes prompt identities.")
+        # Track group boundaries and candidate sequence.
+        if index == 0 or rows[index - 1]["group_id"] != group_id:
+            if index > 0:
+                closed_groups.add(rows[index - 1]["group_id"])
+            if candidate != 0:
+                raise ValueError(
+                    f"Sidecar row {line}: a new group must start with candidate_index=0."
+                )
+        else:
+            expected_candidate = rows[index - 1]["candidate_index"] + 1
+            if candidate != expected_candidate:
+                raise ValueError(
+                    f"Sidecar row {line}: candidate order is not contiguous "
+                    f"(expected {expected_candidate}, got {candidate})."
+                )
+        rewards = row.get("rewards")
+        if not isinstance(rewards, Mapping):
+            raise ValueError(f"Sidecar row {line}: rewards must be an object.")
+        for column in reward_columns:
+            if column not in rewards:
+                raise ValueError(f"Sidecar row {line}: reward column {column!r} is absent.")
+            side_value = _finite_number(rewards[column], f"sidecar.rewards.{column}")
+            native_value = _finite_number(
+                native_rows[index][column], f"native.{column}"
+            )
+            if side_value != native_value:
+                raise ValueError(
+                    f"Group sidecar mismatch at native row {index + 1} in reward {column!r}; "
+                    "the sidecar does not describe this exact native row."
+                )
+        if row["prompt"] != native_rows[index].get("prompt") or row["completion"] != native_rows[
+            index
+        ].get("completion"):
+            raise ValueError(
+                f"Group sidecar mismatch at native row {index + 1} in prompt/completion; "
+                "the sidecar does not describe this exact native row."
+            )
+        side_advantage = row.get("advantage")
+        native_advantage = native_rows[index].get("advantage")
+        if (side_advantage is None) != (native_advantage is None):
+            raise ValueError(
+                f"Group sidecar mismatch at native row {index + 1} in advantage presence."
+            )
+        if side_advantage is not None:
+            if _finite_number(side_advantage, "sidecar.advantage") != _finite_number(
+                native_advantage, "native.advantage"
+            ):
+                raise ValueError(
+                    f"Group sidecar mismatch at native row {index + 1} in advantage; "
+                    "the sidecar does not describe this exact native row."
+                )
+
+    next_group_start = 0
+    while next_group_start < len(rows):
+        group_id = rows[next_group_start]["group_id"]
+        group_end = next_group_start
+        while group_end < len(rows) and rows[group_end]["group_id"] == group_id:
+            group_end += 1
+        if group_end - next_group_start != num_generations:
+            raise ValueError(
+                f"Group sidecar group {group_id!r} has {group_end - next_group_start} "
+                f"candidates; expected {num_generations}."
+            )
+        next_group_start = group_end
     return rows
 
 
@@ -178,6 +420,8 @@ def convert_trl_native_with_report(
     aux_reward_weights: Mapping[str, float] | None = None,
     trainer_version: str | None = None,
     reward_columns: Sequence[str] | None = None,
+    provenance_path: str | Path | None = None,
+    sidecar_path: str | Path | None = None,
 ) -> ConversionResult:
     """Convert native TRL per-completion logs into strict rollout records."""
     if isinstance(num_generations, bool) or not isinstance(num_generations, int):
@@ -188,6 +432,22 @@ def convert_trl_native_with_report(
         raise ValueError("An explicit task_reward_key is required for native TRL logs.")
     rows = _load_rows(input_path)
     reward_columns = _reward_columns(rows, reward_columns)
+    provenance_info: dict[str, Any] | None = None
+    provenance_file = _discover_provenance(input_path, provenance_path)
+    if provenance_file is not None:
+        try:
+            provenance_payload = strict_json_loads(provenance_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise ValueError(
+                f"Could not read native TRL provenance {provenance_file.name}: {exc}"
+            ) from exc
+        if not isinstance(provenance_payload, Mapping):
+            raise ValueError(f"{provenance_file.name}: expected a JSON provenance object.")
+        provenance_info = _validate_single_batch_provenance(
+            provenance_payload,
+            requested_num_generations=num_generations,
+            source_name=provenance_file.name,
+        )
     if task_reward_key not in reward_columns:
         raise ValueError(
             f"Task reward key {task_reward_key!r} is not a native reward column. "
@@ -209,6 +469,16 @@ def convert_trl_native_with_report(
         )
     aux_columns = [column for column in reward_columns if column != task_reward_key]
     aux_weights = {column: requested_weights.get(column, 1.0) for column in aux_columns}
+    sidecar_rows = (
+        None
+        if sidecar_path is None
+        else _load_sidecar(
+            sidecar_path,
+            num_generations=num_generations,
+            reward_columns=reward_columns,
+            native_rows=rows,
+        )
+    )
 
     report = ConversionReport(
         adapter="trl-native",
@@ -224,22 +494,45 @@ def convert_trl_native_with_report(
             "task_reward": task_reward_key,
             "total_reward": "@derived:task_reward+weighted_aux",
             "logged_advantage": "advantage",
-            "group_size": "@assumed:num_generations",
+            "group_size": (
+                "@sidecar:num_generations"
+                if sidecar_rows is not None
+                else "@assumed:num_generations"
+            ),
             "source_line": "@source:jsonl_line_or_parquet_row_order",
         }
     )
     for column in aux_columns:
         report.field_paths[f"aux_rewards.{column}"] = column
+    if sidecar_rows is not None:
+        report.field_paths["prompt_id"] = "@sidecar:prompt_id"
+        report.field_paths["group_id"] = "@sidecar:group_id"
+        report.field_paths["generation_batch_index"] = "@sidecar:generation_batch_index"
     report.warn(
         "NATIVE_GROUPING_FROM_ORDER",
-        "TRL 0.29 completions parquet has no prompt/group IDs; groups are contiguous "
-        f"chunks of {num_generations} equal-prompt rows within each native step. This "
-        "requires one logged generation batch per step (for example logging_steps=1, "
-        "steps_per_generation=1, gradient_accumulation_steps=1, num_iterations=1). "
-        "Mixed prompts, incomplete chunks, duplicate prompts within a step, and steps "
-        "spanning files are rejected.",
+        (
+            "TRL 0.29 completions parquet has no prompt/group IDs. Groups and prompt IDs "
+            "are joined row-for-row from the explicitly supplied generation sidecar; "
+            "the native prompt is still checked for contiguous equal-prompt chunks."
+            if sidecar_rows is not None
+            else "TRL 0.29 completions parquet has no prompt/group IDs; groups are contiguous "
+            f"chunks of {num_generations} equal-prompt rows within each native step. This "
+            "requires one logged generation batch per step (for example logging_steps=1, "
+            "steps_per_generation=1, gradient_accumulation_steps=1, num_iterations=1). "
+            "Mixed prompts, incomplete chunks, duplicate prompts within a step, and steps "
+            "spanning files are rejected."
+        ),
         field_path="step/prompt",
     )
+    if sidecar_rows is not None:
+        report.warn(
+            "NATIVE_GROUPING_FROM_SIDECAR",
+            "Group and prompt IDs come from the collector's separately recorded "
+            "generation-batch sidecar and were matched one-to-one with native rows by "
+            "prompt, completion, every reward column, and trainer advantage. The sidecar "
+            "does not add native columns or alter trainer arithmetic.",
+            field_path="group_id/prompt_id",
+        )
 
     step_order: list[int] = []
     rows_by_step: dict[int, list[tuple[int, Mapping[str, Any]]]] = {}
@@ -284,6 +577,8 @@ def convert_trl_native_with_report(
             )
 
     records: list[RolloutRecord] = []
+    native_row_offset = 0
+    sidecar_prompt_texts: dict[str, str] = {}
     for step in step_order:
         step_rows = rows_by_step[step]
         if len(step_rows) % num_generations:
@@ -315,21 +610,37 @@ def convert_trl_native_with_report(
                     "The supplied num_generations or the native row order is unreliable."
                 )
             prompt = prompts[0]
-            if prompt in prompts_in_step:
-                raise ValueError(
-                    f"Step {step}: prompt repeats across group chunks. Cannot distinguish "
-                    "multiple dataset rows with identical rendered prompts."
-                )
-            prompts_in_step.add(prompt)
-            prompt_hash = hashlib.sha256(prompt.encode("utf-8")).hexdigest()[:16]
-            previous_prompt = seen_prompt_hashes.get(prompt_hash)
-            if previous_prompt is not None and previous_prompt != prompt:
-                raise ValueError(f"SHA-256 prefix collision for prompt ID at step {step}.")
-            seen_prompt_hashes[prompt_hash] = prompt
-            prompt_id = f"native_p_{prompt_hash}"
-            group_id = f"s{step:05d}_g{group_index:04d}"
+            if sidecar_rows is not None:
+                sidecar_group = sidecar_rows[native_row_offset]
+                group_id = str(sidecar_group["group_id"])
+                prompt_id = str(sidecar_group["prompt_id"])
+                previous_text = sidecar_prompt_texts.get(prompt_id)
+                if previous_text is not None and previous_text != prompt:
+                    raise ValueError(
+                        f"Sidecar prompt_id {prompt_id!r} maps to multiple rendered prompts."
+                    )
+                sidecar_prompt_texts[prompt_id] = prompt
+            else:
+                if prompt in prompts_in_step:
+                    raise ValueError(
+                        f"Step {step}: prompt repeats across group chunks. Cannot distinguish "
+                        "multiple dataset rows with identical rendered prompts."
+                    )
+                prompts_in_step.add(prompt)
+                prompt_hash = hashlib.sha256(prompt.encode("utf-8")).hexdigest()[:16]
+                previous_prompt = seen_prompt_hashes.get(prompt_hash)
+                if previous_prompt is not None and previous_prompt != prompt:
+                    raise ValueError(f"SHA-256 prefix collision for prompt ID at step {step}.")
+                seen_prompt_hashes[prompt_hash] = prompt
+                prompt_id = f"native_p_{prompt_hash}"
+                group_id = f"s{step:05d}_g{group_index:04d}"
 
             for candidate_index, (line_number, row) in enumerate(chunk):
+                sidecar_row = (
+                    None
+                    if sidecar_rows is None
+                    else sidecar_rows[native_row_offset + candidate_index]
+                )
                 completion = row["completion"]
                 if "completion_tokens" in row:
                     token_value = row["completion_tokens"]
@@ -363,9 +674,15 @@ def convert_trl_native_with_report(
                 aux_rewards = {
                     column: reward_values[column] for column in aux_columns
                 }
-                total_reward = task_reward + sum(
-                    aux_weights[column] * aux_rewards[column]
-                    for column in aux_columns
+                total_reward = finite_fsum(
+                    [
+                        task_reward,
+                        *(
+                            aux_weights[column] * aux_rewards[column]
+                            for column in aux_columns
+                        ),
+                    ],
+                    "the weighted total reward",
                 )
                 advantage = row.get("advantage")
                 logged_advantage = (
@@ -385,18 +702,31 @@ def convert_trl_native_with_report(
                         "row_index": row.get("_native_source_row"),
                     },
                     "native_grouping": {
-                        "basis": "contiguous_equal_prompt_rows_within_step",
+                        "basis": (
+                            "observed_generation_batch_sidecar"
+                            if sidecar_row is not None
+                            else "contiguous_equal_prompt_rows_within_step"
+                        ),
                         "assumed_num_generations": num_generations,
                         "file_level_sharding_supported": False,
                         "require_one_generation_batch_per_logged_step": True,
+                        "provenance_verified": provenance_info is not None,
                     },
                     "truncation_recorded": truncation_recorded,
                     "completion_tokens_source": token_source,
                 }
                 source_fields = {
                     "step": "step",
-                    "prompt_id": "@derived:sha256(native_prompt)",
-                    "group_id": "@derived:batch_num_generations",
+                    "prompt_id": (
+                        "@sidecar:prompt_id"
+                        if sidecar_row is not None
+                        else "@derived:sha256(native_prompt)"
+                    ),
+                    "group_id": (
+                        "@sidecar:group_id"
+                        if sidecar_row is not None
+                        else "@derived:batch_num_generations"
+                    ),
                     "completion_id": "@derived:candidate_offset",
                     "prompt": "prompt",
                     "completion": "completion",
@@ -409,11 +739,25 @@ def convert_trl_native_with_report(
                     "total_reward": "@derived:task_reward+weighted_aux",
                     "aux_rewards": "reward_columns_except_task_reward",
                     "logged_advantage": "advantage",
-                    "group_size": "@assumed:num_generations",
+                    "group_size": (
+                        "@sidecar:num_generations"
+                        if sidecar_row is not None
+                        else "@assumed:num_generations"
+                    ),
                     "truncated": (
                         "truncated" if truncation_recorded else "@unknown:not_recorded"
                     ),
                 }
+                if sidecar_row is not None:
+                    metadata["native_grouping"]["generation_batch_index"] = sidecar_row[
+                        "generation_batch_index"
+                    ]
+                    metadata["native_grouping"]["generation_group_index"] = sidecar_row[
+                        "group_index"
+                    ]
+                    metadata["native_grouping"]["observed_candidate_index"] = sidecar_row[
+                        "candidate_index"
+                    ]
                 records.append(
                     RolloutRecord(
                         step=step,
@@ -442,6 +786,7 @@ def convert_trl_native_with_report(
                         metadata=metadata,
                     )
                 )
+            native_row_offset += len(chunk)
 
     report.converted_records = len(records)
     report.warn(

@@ -10,11 +10,15 @@ from pathlib import Path
 
 import pytest
 
+from verirl.adapters import convert_generic_jsonl_with_report, convert_trl_jsonl_with_report
 from verirl.diagnostics import (
     AdvantageAuditConfig,
+    DiagnosticConfig,
+    analyze_rollouts,
     audit_logged_advantages,
     compute_group_advantages,
     write_advantage_audit,
+    write_report,
 )
 from verirl.schema import RolloutRecord, dump_rollouts, load_rollouts
 
@@ -85,6 +89,85 @@ def test_audit_config_accepts_exact_zero_tolerance_and_positive_finite_eps() -> 
     assert report.groups_outside_tolerance == 0
 
 
+def test_audit_config_rejects_unknown_normalization() -> None:
+    with pytest.raises(ValueError, match="normalization"):
+        AdvantageAuditConfig(normalization="median")
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"eps": float("nan")},
+        {"eps": float("inf")},
+        {"eps": 0.0},
+        {"std_ddof": True},
+        {"std_ddof": 1.0},
+        {"task_success_threshold": float("nan")},
+        {"top_k": True},
+        {"std_tol": float("inf")},
+        {"length_outlier_ratio": float("nan")},
+    ],
+)
+def test_diagnostic_config_rejects_nonfinite_and_wrongly_typed_parameters(
+    kwargs: dict[str, object],
+) -> None:
+    with pytest.raises(ValueError):
+        DiagnosticConfig(**kwargs)
+
+
+def test_audit_recomputes_none_and_batch_normalization_modes() -> None:
+    first = _group()
+    second_totals = [0.5, 0.0, -0.5, 0.0]
+    second = [
+        replace(_record(f"c{i}", total, 0.0), group_id="g2", prompt_id="p2")
+        for i, total in enumerate(second_totals)
+    ]
+    records = first + second
+
+    none_recomputed = [value - 0.25 for value in [1.0, 0.0, 0.0, 0.0]] + second_totals
+    none_records = [
+        replace(record, logged_advantage=logged)
+        for record, logged in zip(records, none_recomputed, strict=True)
+    ]
+    none_report = audit_logged_advantages(
+        none_records,
+        AdvantageAuditConfig(eps=0.01, std_ddof=1, tolerance=1e-12, normalization="none"),
+    )
+    assert none_report.passed is True
+    assert [item.recomputed_advantage for item in none_report.groups[0].items] == pytest.approx(
+        [0.75, -0.25, -0.25, -0.25]
+    )
+    assert none_report.groups[0].denominator_std is None
+
+    all_totals = [1.0, 0.0, 0.0, 0.0, *second_totals]
+    batch_std = math.sqrt(
+        sum((value - sum(all_totals) / 8) ** 2 for value in all_totals) / 7
+    )
+    batch_recomputed = [
+        (1.0 - 0.25) / (batch_std + 0.01),
+        (0.0 - 0.25) / (batch_std + 0.01),
+        (0.0 - 0.25) / (batch_std + 0.01),
+        (0.0 - 0.25) / (batch_std + 0.01),
+        (0.5 - 0.0) / (batch_std + 0.01),
+        (0.0 - 0.0) / (batch_std + 0.01),
+        (-0.5 - 0.0) / (batch_std + 0.01),
+        (0.0 - 0.0) / (batch_std + 0.01),
+    ]
+    batch_records = [
+        replace(record, logged_advantage=logged)
+        for record, logged in zip(records, batch_recomputed, strict=True)
+    ]
+    batch_report = audit_logged_advantages(
+        batch_records,
+        AdvantageAuditConfig(eps=0.01, std_ddof=1, tolerance=1e-12, normalization="batch"),
+    )
+    assert batch_report.passed is True
+    assert batch_report.groups[0].denominator_std == pytest.approx(batch_std)
+    assert [item.recomputed_advantage for item in batch_report.groups[1].items] == pytest.approx(
+        batch_recomputed[4:]
+    )
+
+
 @pytest.mark.parametrize("rewards", [
     [1.0, float("nan")],
     [1.0, float("inf")],
@@ -149,6 +232,38 @@ def test_jsonl_rejects_nonstandard_input_constant_and_dump_rejects_nan(tmp_path:
         dump_rollouts([RolloutRecord.from_dict(payload)], tmp_path / "out.jsonl")
 
 
+def test_external_adapters_reject_nonstandard_json_constants(tmp_path: Path) -> None:
+    generic_source = tmp_path / "generic.jsonl"
+    generic_source.write_text(
+        '{"step":0,"prompt_id":"p","group_id":"g","prompt":"q","completion":"a",'
+        '"completion_tokens":1,"task_reward":1.0,"total_reward":1.0,"unused":NaN}\n',
+        encoding="utf-8",
+    )
+    mapping = {
+        "field_map": {
+            "step": "step",
+            "prompt_id": "prompt_id",
+            "group_id": "group_id",
+            "prompt": "prompt",
+            "completion": "completion",
+            "completion_tokens": "completion_tokens",
+            "task_reward": "task_reward",
+            "total_reward": "total_reward",
+        }
+    }
+    with pytest.raises(ValueError, match="Invalid JSON"):
+        convert_generic_jsonl_with_report(generic_source, mapping=mapping)
+
+    trl_source = tmp_path / "trl.jsonl"
+    trl_source.write_text(
+        '{"step":0,"prompts":["p","p"],"completions":["a","b"],'
+        '"rewards":{"task":[1.0,0.0]},"unused":NaN}\n',
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="Invalid JSON"):
+        convert_trl_jsonl_with_report(trl_source, task_reward_key="task")
+
+
 def _run_cli(*args: str) -> subprocess.CompletedProcess[str]:
     env = dict(os.environ)
     env["PYTHONUTF8"] = "1"
@@ -193,6 +308,23 @@ def test_cli_malformed_numeric_parameters_fail_without_artifacts(tmp_path: Path)
         assert "error:" in result.stderr, (name, result.stdout, result.stderr)
         assert not md_out.exists(), name
         assert not json_out.exists(), name
+
+    for extra in (["--eps", "nan"], ["--task-success-threshold", "inf"]):
+        md_out = tmp_path / "diagnose_bad.md"
+        json_out = tmp_path / "diagnose_bad.json"
+        result = _run_cli(
+            "diagnose",
+            str(source),
+            "--out",
+            str(md_out),
+            "--json",
+            str(json_out),
+            *extra,
+        )
+        assert result.returncode != 0
+        assert "error:" in result.stderr
+        assert not md_out.exists()
+        assert not json_out.exists()
 
 
 def test_cli_detects_tampering_and_accepts_zero_tolerance_exact_values(tmp_path: Path) -> None:
@@ -262,3 +394,55 @@ def test_audit_distinguishes_missing_evidence_and_serializes_only_finite_json(
     assert not (tmp_path / "bad.md").exists()
     assert not (tmp_path / "bad.json").exists()
     assert math.isfinite(report.max_abs_deviation or 0.0)
+
+
+def test_zero_groups_total_only_and_missing_grouping_never_pass(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="no records"):
+        audit_logged_advantages([])
+    empty = tmp_path / "empty.jsonl"
+    empty.write_text("", encoding="utf-8")
+    result = _run_cli(
+        "audit-advantages",
+        str(empty),
+        "--out",
+        str(tmp_path / "empty.md"),
+        "--json",
+        str(tmp_path / "empty.json"),
+    )
+    assert result.returncode == 1
+    assert "error:" in result.stderr
+    assert not (tmp_path / "empty.md").exists()
+    assert not (tmp_path / "empty.json").exists()
+
+    total_only = [
+        replace(record, task_reward=None, aux_rewards={}, aux_weights={})
+        for record in _group([0.0, 0.0, 0.0, 0.0])
+    ]
+    report = audit_logged_advantages(total_only)
+    assert report.available is False
+    assert report.passed is None
+    assert report.verdict == "unavailable"
+    assert any(issue.code == "TASK_REWARD_UNAVAILABLE" for issue in report.quality.issues)
+
+    inferred = [
+        replace(
+            record,
+            source_fields={"group_id": "@inferred:row_order", "prompt_id": "@declared:p"},
+        )
+        for record in _group()
+    ]
+    inferred_report = audit_logged_advantages(inferred)
+    assert inferred_report.available is False
+    assert inferred_report.passed is None
+    assert any(issue.code == "GROUP_ID_INFERRED" for issue in inferred_report.quality.issues)
+
+
+def test_diagnostic_serialization_refuses_nonfinite_values_before_writing(tmp_path: Path) -> None:
+    diagnostic = analyze_rollouts(_group())
+    invalid = replace(diagnostic, mean_total_reward=float("nan"))
+    md_out = tmp_path / "diagnostic.md"
+    json_out = tmp_path / "diagnostic.json"
+    with pytest.raises(ValueError, match="JSON|non-finite"):
+        write_report(invalid, md_path=md_out, json_path=json_out)
+    assert not md_out.exists()
+    assert not json_out.exists()

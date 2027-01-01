@@ -7,6 +7,7 @@ Missing trainer advantages stay missing and are never replaced by recomputed one
 
 from __future__ import annotations
 
+import math
 from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass
@@ -25,6 +26,7 @@ from verirl.numerics import (
     require_nonnegative_finite,
     require_positive_finite,
     stable_mean,
+    stable_mean_std,
     strict_json_dumps,
 )
 from verirl.schema import RolloutRecord
@@ -37,11 +39,17 @@ class AdvantageAuditConfig:
     eps: float = 1e-8
     std_ddof: int = 0
     tolerance: float = 1e-5
+    normalization: str = "group"
 
     def __post_init__(self) -> None:
         require_positive_finite(self.eps, "eps")
         require_ddof(self.std_ddof, "std_ddof")
         require_nonnegative_finite(self.tolerance, "tolerance")
+        if self.normalization not in ("group", "batch", "none"):
+            raise ValueError(
+                "normalization must be one of 'group', 'batch', or 'none', "
+                f"got {self.normalization!r}."
+            )
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -77,6 +85,7 @@ class AdvantageGroup:
     group_size: int
     reward_mean: float
     reward_std: float
+    denominator_std: float | None
     std_ddof: int
     eps: float
     status: str
@@ -225,6 +234,22 @@ def audit_logged_advantages(
     grouped: dict[tuple[int, str], list[RolloutRecord]] = defaultdict(list)
     for record in records:
         grouped[(record.step, record.group_id)].append(record)
+    batch_std_by_step: dict[int, float] = {}
+    if cfg.normalization == "batch":
+        rewards_by_step: dict[int, list[float]] = defaultdict(list)
+        for record in records:
+            rewards_by_step[record.step].append(record.total_reward)
+        for step, rewards_in_step in rewards_by_step.items():
+            if cfg.std_ddof == 1 and len(rewards_in_step) < 2:
+                raise ValueError(
+                    f"Batch normalization with ddof=1 is undefined for step {step} "
+                    f"with {len(rewards_in_step)} record(s)."
+                )
+            _, batch_std_by_step[step] = stable_mean_std(
+                rewards_in_step,
+                ddof=cfg.std_ddof,
+                name=f"batch rewards at step {step}",
+            )
 
     group_rows: list[AdvantageGroup] = []
     compared = within = outside = missing = insufficient = 0
@@ -243,6 +268,7 @@ def audit_logged_advantages(
                     group_size=len(records_in_group),
                     reward_mean=mean,
                     reward_std=0.0,
+                    denominator_std=None,
                     std_ddof=cfg.std_ddof,
                     eps=cfg.eps,
                     status="insufficient_size",
@@ -259,12 +285,28 @@ def audit_logged_advantages(
             continue
 
         group_ddof = cfg.std_ddof if len(records_in_group) > 1 else 0
-        mean, reward_std, recomputed_values = group_statistics(
+        _, reward_std, _ = group_statistics(
             total_rewards,
             eps=cfg.eps,
             ddof=group_ddof,
             name="total rewards",
         )
+        if cfg.normalization == "group":
+            denominator_std: float | None = reward_std
+            recomputed_values = [
+                (value - mean) / (reward_std + cfg.eps) for value in total_rewards
+            ]
+        elif cfg.normalization == "none":
+            denominator_std = None
+            recomputed_values = [value - mean for value in total_rewards]
+        else:
+            denominator_std = batch_std_by_step[step]
+            recomputed_values = [
+                (value - mean) / (denominator_std + cfg.eps)
+                for value in total_rewards
+            ]
+        if not all(math.isfinite(value) for value in recomputed_values):
+            raise ValueError("Numeric overflow while recomputing group advantages.")
         items: list[AdvantageItem] = []
         logged_values: list[float | None] = []
         deviations_in_group: list[float] = []
@@ -316,6 +358,7 @@ def audit_logged_advantages(
                 group_size=len(records_in_group),
                 reward_mean=mean,
                 reward_std=reward_std,
+                denominator_std=denominator_std,
                 std_ddof=group_ddof,
                 eps=cfg.eps,
                 status=status,
@@ -350,12 +393,24 @@ def audit_logged_advantages(
 
 def render_advantage_audit_markdown(report: AdvantageAuditReport) -> str:
     """Render group and per-item recomputations without prompt/completion text."""
+    if report.config.normalization == "group":
+        formula = (
+            f"(total_reward - group_mean) / "
+            f"(std_group(ddof={report.config.std_ddof}) + eps={report.config.eps:g})"
+        )
+    elif report.config.normalization == "batch":
+        formula = (
+            f"(total_reward - group_mean) / "
+            f"(std_batch(ddof={report.config.std_ddof}) + eps={report.config.eps:g})"
+        )
+    else:
+        formula = "total_reward - group_mean"
     lines = [
         "# VeriRL Logged Advantage Audit",
         "",
         f"- **Available**: {report.available}",
-        f"- **Formula**: `(total_reward - group_mean) / "
-        f"(std(ddof={report.config.std_ddof}) + eps={report.config.eps:g})`",
+        f"- **Normalization**: `{report.config.normalization}`",
+        f"- **Formula**: `{formula}`",
         f"- **Tolerance**: absolute difference `<= {report.config.tolerance:g}`",
         f"- **Verdict**: `{report.verdict}`",
         f"- **Source file**: `{report.source_file}`"
@@ -394,6 +449,12 @@ def render_advantage_audit_markdown(report: AdvantageAuditReport) -> str:
                 f"- Mean total reward: {group.reward_mean:.9g}",
                 f"- Standard deviation: {group.reward_std:.9g} "
                 f"(ddof={group.std_ddof})",
+                "- Normalization denominator std: "
+                + (
+                    f"{group.denominator_std:.9g}"
+                    if group.denominator_std is not None
+                    else "N/A (not applied)"
+                ),
                 f"- Epsilon: {group.eps:g}",
                 f"- Status: `{group.status}`",
                 f"- Maximum absolute deviation: {group.max_abs_deviation}",
