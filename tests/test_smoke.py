@@ -3,14 +3,22 @@ from verirl.cli import build_parser, main
 
 
 def test_version_string() -> None:
-    assert __version__ == "4.5.0"
+    assert __version__ == "5.0.0"
 
 
 def test_cli_help_path_and_subcommands() -> None:
     parser = build_parser()
     assert parser.prog == "verirl"
     assert main([]) == 0
-    for cmd in ("diagnose", "convert", "eval", "train", "compare", "plugins"):
+    for cmd in (
+        "diagnose",
+        "convert",
+        "eval",
+        "train",
+        "compare",
+        "audit-advantages",
+        "plugins",
+    ):
         if cmd == "train":
             args = ["train", "--config", "cfg.yaml"]
         elif cmd == "convert":

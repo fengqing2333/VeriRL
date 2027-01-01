@@ -2,6 +2,32 @@
 
 All notable changes to `VeriRL` will be documented in this file.
 
+## [5.0.0] - 2027-01-01
+
+### Added
+- **Native TRL per-completion import (`src/verirl/adapters/trl_native.py`, `verirl convert --adapter trl-native`)**:
+  - Reads TRL `0.29.1` `GRPOTrainer(log_completions=True)` `completions_*.parquet` rows or value-preserving JSONL exports. Parquet reading is optional (`pandas`/`pyarrow`); base CPU conversion uses JSONL.
+  - Requires an explicit task reward column and `num_generations`; preserves reward components, weighted totals, trainer-reported `advantage`, native file/row provenance, and documented assumptions. Task weights other than `1.0`, non-finite/missing values, incomplete or mixed-prompt chunks, duplicate prompts/source rows, ambiguous multi-file steps, and reordered ambiguous inputs fail safely.
+  - Adds optional canonical `logged_advantage`. Native log exports provide tokenizer counts only when explicitly present (otherwise whitespace estimates), flag missing truncation/finish-reason data, and do not fabricate independent evaluation or per-item KL/entropy/clip fields.
+- **Advantage verification (`verirl audit-advantages`, `src/verirl/diagnostics/advantage_audit.py`)**:
+  - Compares trainer-reported advantages with per-group recomputation using explicit task/aux components, optional weights, configurable `eps`, and `std_ddof`; reports per-group/per-item components, total reward, mean, standard deviation, recomputed/native values, absolute deviations, exclusions, and tolerance verdict.
+  - `compute_group_advantages` and `DiagnosticConfig` gain configurable `ddof`/`std_ddof` while preserving V4.5 population-std defaults. Diagnostics render the actual formula and add `--eps`/`--std-ddof` CLI options.
+  - Reports add a traceable reliable-group index with IDs, scalar evidence, and source lines but no prompt/completion text. Native provenance emits explicit token-estimate, truncation-not-recorded, and reconstructed-grouping warnings.
+- **Real TRL evidence and public sample**:
+  - `scripts/collect_v5_trl_math.py` ran real `GRPOTrainer` on a locally cached public `Qwen/Qwen2.5-1.5B-Instruct` with LoRA on an RTX 4070, producing 5 native parquet files / 20 complete groups / 80 rows for an authored arithmetic task set.
+  - `examples/v5_trl_math_native.jsonl` and its manifest preserve the real export. The diagnostic locates 3 all-wrong, 7 all-correct, and 10 mixed groups (49/80 task-correct), with 10 total-zero-variance groups and no independent evaluation labels.
+  - A separately labeled injection into one real all-wrong group changes its format scores to `[0,1,0,1]` and raises detected all-wrong auxiliary-variance groups from `0` to `1`.
+- **Independent arithmetic audit and second mapping**:
+  - `scripts/audit_v5_trl_advantages.py` imports no VeriRL/Torch/TRL code, recomputes with Python `math` (PyArrow only decodes parquet), verifies the JSONL export against native values, and checks at least 10 complete groups. The real run's 20/20 groups agreed within the declared `1e-5` absolute tolerance; maximum deviation was `9.439487858031725e-09`.
+  - An explicitly synthetic six-group arithmetic-QA fixture (`examples/v5_generic_qa_synthetic.jsonl`) with different field names and `examples/v5_generic_qa_mapping.yaml` exercises generic conversion and logged-advantage mapping without tool-call tags.
+- Documentation: [V5 TRL Guide](docs/V5_TRL_GUIDE.md) with native field table, exact collection/verification commands, privacy boundaries, failure modes, and compatibility matrix; [V5 Acceptance](docs/V5_ACCEPTANCE.md). Version metadata is `5.0.0`.
+
+### Limits
+- Only the stated TRL/Torch/Transformers/TRL configuration was measured. Multi-rank sharding, vLLM, tools, multimodal inputs, other reward aggregation/scaling modes, and other TRL versions are not marked verified. `verl` is not marked verified because no real trajectory plus independent recomputation was obtained.
+
+### Tests
+- Added V4.5-compatible sample-std/weighted-advantage tests, mismatch/missing/integrity tests, native converter boundary tests, real-export workflow tests, second-task generic tests, and installed-wheel checks. Existing 270-test suite retained.
+
 ## [4.5.0] - 2027-01-01
 
 ### Added

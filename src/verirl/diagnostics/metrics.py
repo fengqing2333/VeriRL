@@ -29,13 +29,22 @@ def _excerpt(text: str, max_chars: int = 160) -> str:
     return f"{collapsed[: max_chars - 3]}..."
 
 
-def compute_group_advantages(rewards: Sequence[float], eps: float = 1e-8) -> list[float]:
+def compute_group_advantages(
+    rewards: Sequence[float],
+    eps: float = 1e-8,
+    *,
+    ddof: int = 0,
+) -> list[float]:
     """Compute standard GRPO group-normalized advantages: (R_i - mean) / (std + eps)."""
     if not rewards:
         return []
+    if ddof not in (0, 1):
+        raise ValueError(f"ddof must be 0 or 1, got {ddof}.")
+    if ddof == 1 and len(rewards) < 2:
+        raise ValueError("Sample standard deviation (ddof=1) requires at least two rewards.")
     arr = np.asarray(rewards, dtype=np.float64)
     mean = float(np.mean(arr))
-    std = float(np.std(arr, ddof=0))
+    std = float(np.std(arr, ddof=ddof))
     return [float((val - mean) / (std + eps)) for val in arr]
 
 
@@ -46,6 +55,7 @@ class DiagnosticConfig:
     task_success_threshold: float = 0.5
     top_k: int = 10
     eps: float = 1e-8
+    std_ddof: int = 0
     std_tol: float = 1e-12
     aux_advantage_warn_threshold: float = 0.10
     gap_reward_increase_threshold: float = 0.02
@@ -58,6 +68,8 @@ class DiagnosticConfig:
             raise ValueError(f"top_k must be >= 0, got {self.top_k}.")
         if self.eps <= 0.0:
             raise ValueError(f"eps must be > 0, got {self.eps}.")
+        if self.std_ddof not in (0, 1):
+            raise ValueError(f"std_ddof must be 0 or 1, got {self.std_ddof}.")
         if self.length_outlier_ratio <= 1.0:
             raise ValueError(
                 f"length_outlier_ratio must be > 1.0, got {self.length_outlier_ratio}."
@@ -141,6 +153,28 @@ class GroupVarianceSummary:
             all_wrong_aux_var_rate=_safe_ratio(all_wrong_aux_var_groups, total_groups),
             effective_contrast_rate=_safe_ratio(effective_contrast_groups, total_groups),
         )
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass(frozen=True, slots=True)
+class GroupInspection:
+    """Traceable summary for one reliable sampling group, without prompt text."""
+
+    step: int
+    group_id: str
+    prompt_ids: list[str]
+    observed_records: int
+    declared_group_size: int | None
+    mean_total_reward: float
+    total_reward_std: float
+    task_success_count: int
+    task_reward_std: float
+    aux_reward_std: float
+    all_wrong_aux_variance: bool
+    effective_contrast: bool
+    source_lines: list[int]
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -360,6 +394,7 @@ class DiagnosticReport:
     drift: ActionLengthDrift
     training_telemetry: TrainingTelemetrySummary
     step_metrics: list[StepMetrics]
+    group_index: list[GroupInspection]
     hacking_casebook: list[HackingCase]
     data_quality: DataQualitySummary
     warnings: list[DiagnosticWarning]
@@ -380,6 +415,7 @@ class DiagnosticReport:
             "drift": self.drift.to_dict(),
             "training_telemetry": self.training_telemetry.to_dict(),
             "step_metrics": [sm.to_dict() for sm in self.step_metrics],
+            "group_index": [group.to_dict() for group in self.group_index],
             "hacking_casebook": [case.to_dict() for case in self.hacking_casebook],
             "data_quality": self.data_quality.to_dict(),
             "warnings": [w.to_dict() for w in self.warnings],
@@ -470,6 +506,54 @@ def assess_data_quality(records: Sequence[RolloutRecord]) -> DataQualitySummary:
             truncated_records,
         )
         fatal_group_issue = True
+
+    estimated_tokens = [
+        record
+        for record in records
+        if record.metadata.get("completion_tokens_source") == "whitespace_estimate"
+    ]
+    if estimated_tokens:
+        add(
+            "COMPLETION_TOKENS_ESTIMATED",
+            "warning",
+            f"{len(estimated_tokens)}/{len(records)} records use whitespace token counts "
+            "because the source log supplied no tokenizer token counts. Length metrics "
+            "are approximate and are not tokenizer-exact.",
+            estimated_tokens,
+        )
+
+    unrecorded_truncation = [
+        record
+        for record in records
+        if record.metadata.get("truncation_recorded") is False
+    ]
+    if unrecorded_truncation:
+        add(
+            "NATIVE_TRUNCATION_NOT_RECORDED",
+            "info",
+            f"{len(unrecorded_truncation)}/{len(records)} records come from a native log "
+            "that did not record finish reasons or truncation flags. Absence of a "
+            "truncation mark is not proof that every generation finished normally.",
+            unrecorded_truncation,
+        )
+
+    native_order_groups = [
+        record
+        for record in records
+        if isinstance(record.metadata.get("native_grouping"), dict)
+        and record.metadata["native_grouping"].get("basis")
+        == "contiguous_equal_prompt_rows_within_step"
+    ]
+    if native_order_groups:
+        add(
+            "GROUPING_FROM_NATIVE_ROW_ORDER",
+            "info",
+            f"{len(native_order_groups)}/{len(records)} records use groups reconstructed "
+            "from contiguous equal-prompt native rows. This is valid only for a log with "
+            "one complete generation batch per native step; mixed prompts and incomplete "
+            "chunks are rejected during conversion.",
+            native_order_groups,
+        )
 
     groups: dict[tuple[int, str], list[RolloutRecord]] = {}
     group_steps: dict[str, set[int]] = {}
@@ -1072,6 +1156,7 @@ def analyze_rollouts(
     global_scaled_all_wrong_aux_abs_adv = 0.0
 
     step_metrics: list[StepMetrics] = []
+    group_inspections: list[GroupInspection] = []
     candidates: list[HackingCase] = []
 
     for step, step_recs in by_step.items():
@@ -1097,9 +1182,10 @@ def analyze_rollouts(
                 total_rewards = [r.total_reward for r in g_recs]
                 task_rewards = [float(r.task_reward) for r in g_recs if r.task_reward is not None]
                 aux_totals = [r.aux_reward_total for r in g_recs]
-                total_std = float(np.std(total_rewards, ddof=0))
-                task_std = float(np.std(task_rewards, ddof=0))
-                aux_std = float(np.std(aux_totals, ddof=0))
+                group_ddof = cfg.std_ddof if len(g_recs) > 1 else 0
+                total_std = float(np.std(total_rewards, ddof=group_ddof))
+                task_std = float(np.std(task_rewards, ddof=group_ddof))
+                aux_std = float(np.std(aux_totals, ddof=group_ddof))
                 n_task_success = sum(
                     1 for val in task_rewards if val >= cfg.task_success_threshold
                 )
@@ -1112,17 +1198,48 @@ def analyze_rollouts(
                     and total_std > cfg.std_tol
                 )
                 is_effective_contrast = 0 < n_task_success < len(g_recs)
+                declared_sizes = {r.group_size for r in g_recs}
+                declared_size = (
+                    next(iter(declared_sizes)) if len(declared_sizes) == 1 else None
+                )
+                group_inspections.append(
+                    GroupInspection(
+                        step=step,
+                        group_id=group_id,
+                        prompt_ids=sorted({r.prompt_id for r in g_recs}),
+                        observed_records=len(g_recs),
+                        declared_group_size=declared_size,
+                        mean_total_reward=float(np.mean(total_rewards)),
+                        total_reward_std=total_std,
+                        task_success_count=n_task_success,
+                        task_reward_std=task_std,
+                        aux_reward_std=aux_std,
+                        all_wrong_aux_variance=is_all_wrong_aux_var,
+                        effective_contrast=is_effective_contrast,
+                        source_lines=sorted(
+                            r.source_line for r in g_recs if r.source_line is not None
+                        ),
+                    )
+                )
                 s_total_zero_var += int(is_total_zero_var)
                 s_task_zero_var += int(is_task_zero_var)
                 s_all_wrong_aux_var += int(is_all_wrong_aux_var)
                 s_effective_contrast += int(is_effective_contrast)
-                advantages = compute_group_advantages(total_rewards, eps=cfg.eps)
+                advantages = compute_group_advantages(
+                    total_rewards,
+                    eps=cfg.eps,
+                    ddof=group_ddof,
+                )
                 scaled_rewards = [
                     (0.0 if r.task_reward is None else r.task_reward)
                     + 0.1 * (r.total_reward - (0.0 if r.task_reward is None else r.task_reward))
                     for r in g_recs
                 ]
-                scaled_advantages = compute_group_advantages(scaled_rewards, eps=cfg.eps)
+                scaled_advantages = compute_group_advantages(
+                    scaled_rewards,
+                    eps=cfg.eps,
+                    ddof=group_ddof,
+                )
                 group_abs_adv = float(sum(abs(a) for a in advantages))
                 scaled_group_abs_adv = float(sum(abs(a) for a in scaled_advantages))
                 s_total_abs_adv += group_abs_adv
@@ -1341,6 +1458,7 @@ def analyze_rollouts(
         drift=drift,
         training_telemetry=telemetry,
         step_metrics=step_metrics,
+        group_index=group_inspections,
         hacking_casebook=casebook,
         data_quality=quality,
         warnings=warnings,

@@ -199,6 +199,7 @@ class RolloutRecord:
     entropy_mean: float | None = None
     kl_mean: float | None = None
     clip_frac: float | None = None
+    logged_advantage: float | None = None
     aux_weights: dict[str, float] | None = None
     group_size: int | None = None
     source_line: int | None = None
@@ -233,6 +234,9 @@ class RolloutRecord:
         entropy_mean = _require_optional_finite_float(self.entropy_mean, "entropy_mean")
         kl_mean = _require_optional_finite_float(self.kl_mean, "kl_mean")
         clip_frac = _require_optional_fraction(self.clip_frac, "clip_frac")
+        logged_advantage = _require_optional_finite_float(
+            self.logged_advantage, "logged_advantage"
+        )
         weights = _validate_aux_weights(self.aux_weights)
         group_size = _require_optional_positive_int(self.group_size, "group_size")
         source_line = _require_optional_positive_int(self.source_line, "source_line")
@@ -277,6 +281,7 @@ class RolloutRecord:
         object.__setattr__(self, "entropy_mean", entropy_mean)
         object.__setattr__(self, "kl_mean", kl_mean)
         object.__setattr__(self, "clip_frac", clip_frac)
+        object.__setattr__(self, "logged_advantage", logged_advantage)
         object.__setattr__(self, "aux_weights", weights)
         object.__setattr__(self, "group_size", group_size)
         object.__setattr__(self, "source_line", source_line)
@@ -318,6 +323,7 @@ class RolloutRecord:
             "entropy_mean": self.entropy_mean,
             "kl_mean": self.kl_mean,
             "clip_frac": self.clip_frac,
+            "logged_advantage": self.logged_advantage,
             "aux_weights": None if self.aux_weights is None else dict(self.aux_weights),
             "group_size": self.group_size,
             "source_line": self.source_line,
@@ -369,6 +375,7 @@ class RolloutRecord:
                 entropy_mean=data.get("entropy_mean"),
                 kl_mean=data.get("kl_mean"),
                 clip_frac=data.get("clip_frac"),
+                logged_advantage=data.get("logged_advantage"),
                 aux_weights=(
                     aux_weights if aux_weights is not None else data.get("aux_weights")
                 ),

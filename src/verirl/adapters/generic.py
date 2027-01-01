@@ -390,6 +390,11 @@ def _convert_one(
     )
     if path is not None and clip_frac is not None:
         source_fields["clip_frac"] = path
+    logged_advantage, path = _resolve_optional(
+        raw, "logged_advantage", cfg, line_number=line_number, default=None
+    )
+    if path is not None and logged_advantage is not None:
+        source_fields["logged_advantage"] = path
     metadata, metadata_path = _resolve_optional(
         raw, "metadata", cfg, line_number=line_number, default={}
     )
@@ -439,6 +444,7 @@ def _convert_one(
         "entropy_mean": entropy_mean,
         "kl_mean": kl_mean,
         "clip_frac": clip_frac,
+        "logged_advantage": logged_advantage,
         "aux_weights": weights,
         "group_size": group_size_value,
         "source_line": line_number,

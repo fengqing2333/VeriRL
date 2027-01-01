@@ -1,0 +1,78 @@
+{
+  "provenance": "Real local TRL GRPOTrainer run",
+  "trainer": {
+    "name": "trl",
+    "version": "0.29.1",
+    "source": "trl",
+    "grpo_trainer_signature": "(self, model: 'str | PreTrainedModel | PeftModel', reward_funcs: str | transformers.modeling_utils.PreTrainedModel | collections.abc.Callable[[list, list], list[float]] | list[str | transformers.modeling_utils.PreTrainedModel | collections.abc.Callable[[list, list], list[float]]], args: trl.trainer.grpo_config.GRPOConfig | None = None, train_dataset: datasets.arrow_dataset.Dataset | datasets.iterable_dataset.IterableDataset | None = None, eval_dataset: datasets.arrow_dataset.Dataset | datasets.iterable_dataset.IterableDataset | dict[str, datasets.arrow_dataset.Dataset | datasets.iterable_dataset.IterableDataset] | None = None, processing_class: transformers.tokenization_utils_base.PreTrainedTokenizerBase | transformers.processing_utils.ProcessorMixin | None = None, reward_processing_classes: transformers.tokenization_utils_base.PreTrainedTokenizerBase | list[transformers.tokenization_utils_base.PreTrainedTokenizerBase] | None = None, callbacks: list[transformers.trainer_callback.TrainerCallback] | None = None, optimizers: tuple[torch.optim.optimizer.Optimizer | None, torch.optim.lr_scheduler.LambdaLR | None] = (None, None), peft_config: 'PeftConfig | None' = None, tools: list[collections.abc.Callable] | None = None, rollout_func: collections.abc.Callable[[list[str], 'GRPOTrainer'], dict[str, typing.Any]] | None = None, environment_factory: collections.abc.Callable[[], trl.trainer.grpo_trainer._SupportsReset] | None = None)"
+  },
+  "runtime": {
+    "python": "3.11.18",
+    "torch": "2.14.1+cu126",
+    "transformers": "5.27.1",
+    "datasets": "5.2.0",
+    "peft": "0.22.0",
+    "cuda_device": "NVIDIA GeForce RTX 4070"
+  },
+  "model": {
+    "id": "Qwen/Qwen2.5-1.5B-Instruct",
+    "local_files_only": true,
+    "parameters_requiring_grad": 1089536,
+    "total_parameters": 1544803840,
+    "lora": true
+  },
+  "data": {
+    "origin": "Tasks authored in scripts/collect_v5_trl_math.py",
+    "rows": 20,
+    "columns": [
+      "prompt",
+      "prompt_id",
+      "answer"
+    ],
+    "rows_sha256": "50f06bf04d8c9435b21803d45d2793da0c3bda63a0e28aecc7213805d97e3445"
+  },
+  "configuration": {
+    "max_steps": 5,
+    "per_device_train_batch_size": 16,
+    "gradient_accumulation_steps": 1,
+    "steps_per_generation": 1,
+    "num_generations": 4,
+    "max_completion_length": 8,
+    "learning_rate": 1e-06,
+    "beta": 0.0,
+    "loss_type": "grpo",
+    "scale_rewards": "group",
+    "multi_objective_aggregation": "sum_then_normalize",
+    "reward_weights": [
+      1.0,
+      0.25
+    ],
+    "num_iterations": 1,
+    "temperature": 1.0,
+    "top_p": 1.0,
+    "logging_steps": 1,
+    "seed": 17
+  },
+  "reward_columns": {
+    "task_score": "Primary verifiable reward; 1 iff the final integer equals the answer.",
+    "format_score": "Auxiliary reward; 1 iff the stripped completion is one integer."
+  },
+  "training": {
+    "elapsed_seconds": 3.376087800003006,
+    "global_step": 5,
+    "log_history_sha256": "62bf09dc9a2ea0553bd2f3f06552a5e54505e5f8ed430149d6cc2cd5e8c0fc5d"
+  },
+  "export": {
+    "native_files": {
+      "completions_00001.parquet": "2471d452e5af8711878183b05ccde91ee7fcb86ae52791b753c99785b16222ca",
+      "completions_00002.parquet": "ede78a2df89ec040a21909bf280a85c0d0936e7b16c58898b045aa2a7c5b154d",
+      "completions_00003.parquet": "04cb07e6b4b52dcd04c9bbb8e9cff4fc6b35914286c69c1e2e2887e788f6a1ea",
+      "completions_00004.parquet": "e727236a8d204f4106142099d8cdda3c5e6890e72d4a742ffb98cc1606f281d8",
+      "completions_00005.parquet": "d5cf07f1c002082c1035a7c7d1b6e6aa26d324bdad318c35f59d2f4d1fcebe51"
+    },
+    "exported_jsonl": "native_per_item.jsonl",
+    "exported_jsonl_sha256": "a4497ed99c07b33275d7802953a83b0ffc1bbb9ec357777b78774bd968b67952",
+    "exported_rows": 80,
+    "value_policy": "Native step, rewards, and advantage are preserved without edits."
+  }
+}

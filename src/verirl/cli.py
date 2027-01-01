@@ -11,9 +11,20 @@ from pathlib import Path
 import yaml
 
 from verirl import __version__
-from verirl.adapters import convert_generic_jsonl_with_report, convert_trl_jsonl_with_report
+from verirl.adapters import (
+    convert_generic_jsonl_with_report,
+    convert_trl_jsonl_with_report,
+    convert_trl_native_with_report,
+)
 from verirl.compare import compare_runs, write_compare_report
-from verirl.diagnostics import DiagnosticConfig, analyze_rollouts, write_report
+from verirl.diagnostics import (
+    AdvantageAuditConfig,
+    DiagnosticConfig,
+    analyze_rollouts,
+    audit_logged_advantages,
+    write_advantage_audit,
+    write_report,
+)
 from verirl.policy_compare import (
     PolicyCompareConfig,
     compare_policy_files,
@@ -70,15 +81,31 @@ def build_parser() -> argparse.ArgumentParser:
         default=0.5,
         help="Threshold above which task_reward counts as task success (default: 0.5).",
     )
+    diag_parser.add_argument(
+        "--eps",
+        type=float,
+        default=1e-8,
+        help="Advantage denominator epsilon; use the trainer's configured value.",
+    )
+    diag_parser.add_argument(
+        "--std-ddof",
+        type=int,
+        choices=[0, 1],
+        default=0,
+        help="Standard-deviation correction: 0 population or 1 sample (default: 0).",
+    )
 
     conv_parser = subparsers.add_parser(
         "convert",
         help="Convert external framework rollout JSONL logs into VeriRL standard format.",
     )
-    conv_parser.add_argument("input", help="Path to input JSONL file.")
+    conv_parser.add_argument(
+        "input",
+        help="Input JSONL file, native TRL parquet file, or run/completions directory.",
+    )
     conv_parser.add_argument(
         "--adapter",
-        choices=["trl", "generic"],
+        choices=["trl", "trl-native", "generic"],
         required=True,
         help="Adapter format to read from.",
     )
@@ -116,6 +143,53 @@ def build_parser() -> argparse.ArgumentParser:
         "--conversion-report",
         default=None,
         help="Optional JSON path for mapping, warnings, skipped count, and field paths.",
+    )
+    conv_parser.add_argument(
+        "--aux-reward-weight",
+        action="append",
+        default=[],
+        metavar="NAME=VALUE",
+        help=(
+            "Repeatable native-TRL auxiliary reward weight. The task weight must be 1.0; "
+            "unlisted auxiliary columns default to 1.0."
+        ),
+    )
+    conv_parser.add_argument(
+        "--trainer-version",
+        default=None,
+        help="Optional native TRL version recorded in per-record provenance metadata.",
+    )
+
+    adv_parser = subparsers.add_parser(
+        "audit-advantages",
+        help="Compare logged trainer advantages with scalar group recomputation.",
+    )
+    adv_parser.add_argument("rollouts", help="Standardized rollout JSONL with logged_advantage.")
+    adv_parser.add_argument("--out", default=None, help="Optional Markdown audit output path.")
+    adv_parser.add_argument(
+        "--json",
+        dest="json_out",
+        default=None,
+        help="Optional structured JSON audit output path.",
+    )
+    adv_parser.add_argument(
+        "--eps",
+        type=float,
+        default=1e-8,
+        help="Advantage denominator epsilon (default: 1e-8; TRL 0.29 uses 1e-4).",
+    )
+    adv_parser.add_argument(
+        "--std-ddof",
+        type=int,
+        choices=[0, 1],
+        default=0,
+        help="Standard-deviation correction (default: 0; TRL 0.29 group std uses 1).",
+    )
+    adv_parser.add_argument(
+        "--tolerance",
+        type=float,
+        default=1e-5,
+        help="Maximum absolute numeric difference treated as agreement (default: 1e-5).",
     )
 
     eval_parser = subparsers.add_parser(
@@ -293,6 +367,8 @@ def _cmd_diagnose(args: argparse.Namespace) -> int:
         config = DiagnosticConfig(
             top_k=args.top_k,
             task_success_threshold=args.task_success_threshold,
+            eps=args.eps,
+            std_ddof=args.std_ddof,
         )
         report = analyze_rollouts(records, config=config)
         markdown = write_report(report, md_path=args.out, json_path=args.json_out)
@@ -305,6 +381,18 @@ def _cmd_diagnose(args: argparse.Namespace) -> int:
     return 0
 
 
+def _parse_aux_reward_weights(items: Sequence[str]) -> dict[str, float]:
+    weights: dict[str, float] = {}
+    for item in items:
+        if "=" not in item:
+            raise ValueError(f"--aux-reward-weight must be NAME=VALUE, got {item!r}.")
+        name, raw_value = item.split("=", 1)
+        if not name.strip():
+            raise ValueError(f"--aux-reward-weight has an empty name: {item!r}.")
+        weights[name.strip()] = float(raw_value)
+    return weights
+
+
 def _cmd_convert(args: argparse.Namespace) -> int:
     try:
         if args.adapter == "trl":
@@ -314,6 +402,25 @@ def _cmd_convert(args: argparse.Namespace) -> int:
                 task_reward_key=args.task_reward_key,
                 num_generations=args.num_generations,
                 skip_invalid=args.skip_invalid,
+            )
+        elif args.adapter == "trl-native":
+            if args.skip_invalid:
+                raise ValueError(
+                    "--skip-invalid is not supported for native TRL logs: dropping rows "
+                    "would invalidate group reconstruction."
+                )
+            if args.mapping is not None:
+                raise ValueError(
+                    "--mapping belongs to the generic adapter; native TRL uses the "
+                    "explicit reward columns present in the log."
+                )
+            result = convert_trl_native_with_report(
+                args.input,
+                args.out,
+                task_reward_key=args.task_reward_key,
+                num_generations=args.num_generations,
+                aux_reward_weights=_parse_aux_reward_weights(args.aux_reward_weight),
+                trainer_version=args.trainer_version,
             )
         else:
             result = convert_generic_jsonl_with_report(
@@ -353,6 +460,28 @@ def _cmd_convert(args: argparse.Namespace) -> int:
         field = f" [{warning.field_path}]" if warning.field_path else ""
         print(f"warning [{warning.code}] {location}{field}: {warning.message}", file=sys.stderr)
     return 0
+
+
+def _cmd_audit_advantages(args: argparse.Namespace) -> int:
+    try:
+        records = load_rollouts(args.rollouts)
+        config = AdvantageAuditConfig(
+            eps=args.eps,
+            std_ddof=args.std_ddof,
+            tolerance=args.tolerance,
+        )
+        report = audit_logged_advantages(records, config=config)
+        markdown = write_advantage_audit(
+            report,
+            md_path=args.out,
+            json_path=args.json_out,
+        )
+    except (FileNotFoundError, RolloutValidationError, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    if args.out is None:
+        print(markdown, end="")
+    return 0 if report.passed is True else 1
 
 
 def _cmd_eval(args: argparse.Namespace) -> int:
@@ -535,6 +664,9 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.command == "convert":
         return _cmd_convert(args)
+
+    if args.command == "audit-advantages":
+        return _cmd_audit_advantages(args)
 
     if args.command == "eval":
         return _cmd_eval(args)

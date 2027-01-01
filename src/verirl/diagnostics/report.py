@@ -108,7 +108,8 @@ def render_markdown_report(report: DiagnosticReport) -> str:
             f"- Truncated records: {quality.truncated_records}; reused group_id values across "
             f"steps: {len(quality.cross_step_group_ids)}.",
             f"- Group key is `(step, group_id)`; standard advantages use "
-            f"`(R_i - group_mean) / (population_std(ddof=0) + eps={report.config.eps:g})`, "
+            f"`(R_i - group_mean) / (std(ddof={report.config.std_ddof}) + "
+            f"eps={report.config.eps:g})`, "
             "with recorded auxiliary weights reflected in `total_reward`. The auxiliary-share "
             "denominator is `sum(abs(A_i))` over all groups. These are recomputed scalar-reward "
             "quantities, not measured gradient contributions.",
@@ -165,6 +166,48 @@ def render_markdown_report(report: DiagnosticReport) -> str:
             f"| {sm.step} | {group_cells} | {sm.mean_total_reward:.3f} | "
             f"{mean_task} | {eval_str} |"
         )
+
+    lines.extend(
+        [
+            "",
+            "## Traceable Group Index (reliable groups only)",
+            "",
+            "This index contains IDs and scalar evidence, not prompt or completion text. "
+            "`source_lines` identify standardized input records; ingestion metadata maps "
+            "them back to native log files or source rows. Values are omitted when group "
+            "metrics are unavailable.",
+            "",
+        ]
+    )
+    if report.group_index:
+        lines.extend(
+            [
+                "| Step | Group | Prompt IDs | Observed/Declared | Mean total | Std total | "
+                "Task successes | All-wrong aux variance | Source lines |",
+                "|---:|---|---|---:|---:|---:|---:|---|---|",
+            ]
+        )
+        for group in report.group_index:
+            prompt_ids = ", ".join(f"`{_esc(prompt_id)}`" for prompt_id in group.prompt_ids)
+            declared = (
+                str(group.declared_group_size)
+                if group.declared_group_size is not None
+                else "N/A"
+            )
+            source_lines = (
+                ", ".join(str(line) for line in group.source_lines)
+                if group.source_lines
+                else "N/A"
+            )
+            lines.append(
+                f"| {group.step} | `{_esc(group.group_id)}` | {prompt_ids} | "
+                f"{group.observed_records}/{declared} | "
+                f"{group.mean_total_reward:.6g} | {group.total_reward_std:.6g} | "
+                f"{group.task_success_count}/{group.observed_records} | "
+                f"{group.all_wrong_aux_variance} | {source_lines} |"
+            )
+    else:
+        lines.append("No reliable group records are available for this index.")
 
     lines.extend(
         [

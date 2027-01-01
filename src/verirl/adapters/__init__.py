@@ -17,6 +17,7 @@ from verirl.adapters.trl import (
     convert_trl_records,
     convert_trl_records_with_report,
 )
+from verirl.adapters.trl_native import convert_trl_native_with_report
 
 __all__ = [
     "AdapterWarning",
@@ -30,6 +31,7 @@ __all__ = [
     "convert_generic_records_with_report",
     "convert_trl_jsonl",
     "convert_trl_jsonl_with_report",
+    "convert_trl_native_with_report",
     "convert_trl_record",
     "convert_trl_records",
     "convert_trl_records_with_report",

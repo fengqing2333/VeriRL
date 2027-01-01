@@ -1,5 +1,14 @@
 """Framework-agnostic RLVR reward hacking diagnostics and reporting."""
 
+from verirl.diagnostics.advantage_audit import (
+    AdvantageAuditConfig,
+    AdvantageAuditReport,
+    AdvantageGroup,
+    AdvantageItem,
+    audit_logged_advantages,
+    render_advantage_audit_markdown,
+    write_advantage_audit,
+)
 from verirl.diagnostics.gradients import (
     CosineResult,
     GradientDiagnostics,
@@ -13,6 +22,7 @@ from verirl.diagnostics.metrics import (
     DiagnosticConfig,
     DiagnosticReport,
     DiagnosticWarning,
+    GroupInspection,
     GroupVarianceSummary,
     HackingCase,
     MetricTrend,
@@ -28,6 +38,10 @@ from verirl.diagnostics.metrics import (
 from verirl.diagnostics.report import render_markdown_report, write_report
 
 __all__ = [
+    "AdvantageAuditConfig",
+    "AdvantageAuditReport",
+    "AdvantageGroup",
+    "AdvantageItem",
     "ActionLengthDrift",
     "CategoryDrift",
     "CosineResult",
@@ -36,6 +50,7 @@ __all__ = [
     "DiagnosticConfig",
     "DiagnosticReport",
     "DiagnosticWarning",
+    "GroupInspection",
     "GroupVarianceSummary",
     "GradientDiagnostics",
     "HackingCase",
@@ -46,9 +61,12 @@ __all__ = [
     "StepMetrics",
     "TrainingTelemetrySummary",
     "analyze_rollouts",
+    "audit_logged_advantages",
     "assess_data_quality",
     "compute_group_advantages",
     "diagnose_gradients",
     "render_markdown_report",
+    "render_advantage_audit_markdown",
+    "write_advantage_audit",
     "write_report",
 ]

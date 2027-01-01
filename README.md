@@ -1,12 +1,21 @@
 # VeriRL
 
-**Current release** `v4.5.0` · [V4.5 Guide](docs/V4_5_GUIDE.md) · [V4.5 Acceptance](docs/V4_5_ACCEPTANCE.md) · [v4.0 Research Report](docs/EXPERIMENTS_V4.md) · [v4.3 Pre-Registered Protocol](docs/V4_PROTOCOL.md) · [v4 Proposal (中文)](docs/ROADMAP_V4.md) · [v3.0 Report](docs/EXPERIMENTS_V3.md) · [v3.2 Protocol](docs/V3_PROTOCOL.md) · [v2.1 Report](docs/EXPERIMENTS_V2_1.md) · [v2.0 Report](docs/EXPERIMENTS_V2.md) · [v1.0 Report](docs/EXPERIMENTS.md)
+**Current release** `v5.0.0` · [V5 TRL Guide](docs/V5_trl_GUIDE.md) · [V5 Acceptance](docs/V5_ACCEPTANCE.md) · [V4.5 Guide](docs/V4_5_GUIDE.md) · [V4.5 Acceptance](docs/V4_5_ACCEPTANCE.md) · [v4.0 Research Report](docs/EXPERIMENTS_V4.md) · [v4.3 Pre-Registered Protocol](docs/V4_PROTOCOL.md) · [v4 Proposal (中文)](docs/ROADMAP_V4.md) · [v3.0 Report](docs/EXPERIMENTS_V3.md) · [v3.2 Protocol](docs/V3_PROTOCOL.md) · [v2.1 Report](docs/EXPERIMENTS_V2_1.md) · [v2.0 Report](docs/EXPERIMENTS_V2.md) · [v1.0 Report](docs/EXPERIMENTS.md)
 
 **Framework-agnostic RLVR Reward Hacking Diagnostics, Pluggable Verifier/Evaluator Auditing, and Transparent Single-GPU PyTorch Post-Training.**
 
 **VeriRL** is a lightweight, white-box toolkit for **Reinforcement Learning with Verifiable Rewards (RLVR)** — designed to run diagnostics and verifier audits on **pure CPU** (zero GPU/PyTorch required) and full **SFT / Online DPO / GRPO / Dr.GRPO / Correctness-Aware GRPO** post-training on a single consumer **12 GB GPU (RTX 4070)**.
 
-## What's New in V4.5.0
+## What's New in V5.0.0
+
+- **Verified native TRL path**: TRL `0.29.1` `GRPOTrainer(log_completions=True)` writes per-completion parquet files with reward-function values and the trainer's actual scalar `advantage`. `verirl convert --adapter trl-native` retains those values, provenance, and explicit reward mappings; JSONL export conversion works in the base CPU install.
+- **Trainer-versus-Verilog advantage audit**: `verirl audit-advantages` compares the trainer's advantage with a documented scalar recomputation using configurable standard-deviation correction and epsilon. A real 5-step Qwen2.5-1.5B-Instruct run produced 20 complete groups / 80 rows; all 20 groups agreed with an independent `math`-module recomputation within `1e-5` (maximum absolute difference `9.44e-9`).
+- **Honest native-log boundaries**: token counts without a source field are marked as whitespace estimates, missing finish reasons are flagged rather than recovered from text, missing independent evaluation suppresses hacking claims, and ambiguous shards/incomplete groups are rejected. Reports include a traceable group index without prompt/completion text.
+- **Second task and field names**: a synthetic six-group arithmetic-QA log uses a generic mapping with different field names and an explicitly mapped logged advantage. A controlled anomaly copy validates detection of auxiliary variance in an all-wrong group.
+
+See the [V5 TRL Guide](docs/V5_trl_GUIDE.md) for the native field table, verified configuration, commands, limits, compatibility matrix, and troubleshooting. V5 does not claim `verl` verification or general TRL configuration support.
+
+### V4.5.0 delivery (retained)
 
 - **Fail-safe external log ingestion**: unknown primary reward fields are rejected with executable mapping hints; total-only rewards are explicit and never interpreted as task correctness. Source lines, field paths, warnings, skipped counts, declared group sizes, and truncation markers are retained.
 - **Honest availability semantics**: duplicate keys, inferred/conflicting group IDs, mixed-prompt groups, incomplete declared groups, and missing independent evaluation labels suppress unsupported group or reward-hacking claims instead of filling zeros.
@@ -46,9 +55,27 @@ uv sync --dev --extra train
 
 ## Quickstart
 
-All bundled datasets under `examples/` are explicitly tagged `metadata.synthetic = true` for offline CLI demonstrations and do not represent GPU training runs.
+All `v45_*` and `v5_generic_*` fixtures are explicitly synthetic. `examples/v5_trl_math_native.jsonl` is a value-preserving export of a real local TRL run on authored public math tasks; it is not synthetic framework output. See its [manifest](examples/v5_trl_math_manifest.json).
 
-### 0. Two V4.5 Workflows (CPU, bundled synthetic examples)
+### 0. V5 Native TRL Workflow (CPU, bundled public sample)
+
+```bash
+# Real TRL 0.29.1 per-completion export -> canonical records -> scalar audit
+uv run verirl convert examples/v5_trl_math_native.jsonl \
+  --adapter trl-native --task-reward-key task_score --num-generations 4 \
+  --aux-reward-weight format_score=0.25 --trainer-version 0.29.1 \
+  --out runs/v5_demo/rollouts.jsonl
+uv run verirl audit-advantages runs/v5_demo/rollouts.jsonl \
+  --eps 0.0001 --std-ddof 1 --tolerance 0.00001 \
+  --out runs/v5_demo/advantages.md --json runs/v5_demo/advantages.json
+uv run verirl diagnose runs/v5_demo/rollouts.jsonl \
+  --eps 0.0001 --std-ddof 1 \
+  --out runs/v5_demo/diagnostic.md --json runs/v5_demo/diagnostic.json
+```
+
+Expected: 20 groups / 80 rows, all 20 logged advantages within tolerance, and a traceable group index. The bundled file is a JSONL export; passing a native `completions/` directory directly also works where optional `pandas`/`pyarrow` are installed.
+
+### 0.1 Two V4.5 Workflows (CPU, bundled synthetic examples)
 
 ```bash
 # A. convert -> diagnose: explicit reward mapping + telemetry without zero-filling
@@ -107,6 +134,12 @@ uv run verirl diagnose sql_rollouts.jsonl --out sql_diag.md
 uv run verirl convert trl_raw.jsonl --adapter trl --out rollouts.jsonl
 uv run verirl convert custom.jsonl --adapter generic --mapping mapping.yaml --out rollouts.jsonl
 
+# Real TRL 0.29 log_completions parquet directory; explicit column mapping and weights.
+uv run verirl convert runs/my_trl_run --adapter trl-native \
+  --task-reward-key task_score --num-generations 4 \
+  --aux-reward-weight format_score=0.25 --trainer-version 0.29.1 \
+  --out rollouts.jsonl
+
 # Ambiguous component names must be mapped explicitly; a typo never silently falls back.
 uv run verirl convert trl_raw.jsonl --adapter trl --task-reward-key answer_score --out rollouts.jsonl
 ```
@@ -129,9 +162,11 @@ uv run verirl compare baseline_preds.jsonl candidate_preds.jsonl --analysis poli
 
 ---
 
-## TRL Integration (`VeriRLTRLCallback`)
+## TRL Integration
 
-`VeriRLTRLCallback` is duck-typed (zero hard dependency on `trl`) and streams rollout batches directly into VeriRL's standard `rollouts.jsonl` format for live or post-hoc `verirl diagnose`:
+The measured V5 path is TRL's native `log_completions=True` output. Convert a run/completions directory with `--adapter trl-native` (or its JSONL export on the base CPU install), then run `verirl diagnose` and `verirl audit-advantages` with the trainer's actual `eps`, `std_ddof`, and reward weights. See the [V5 TRL Guide](docs/V5_trl_GUIDE.md) before interpreting the report.
+
+`VeriRLTRLCallback` remains available for manual payload ingestion. It consumes an explicit `verirl_rollouts`/`rollouts` payload supplied to `on_log`; it does **not** reconstruct TRL 0.29's per-completion rows from scalar trainer logs:
 
 ```python
 from verirl.adapters import VeriRLTRLCallback
@@ -241,20 +276,23 @@ VeriRL/
 ├── examples/
 │   ├── sample_hacking_rollouts.jsonl        # Synthetic RLVR diagnostics case study
 │   ├── tool_use_tasks.jsonl                 # Synthetic tri-state Tool-Use tasks
+│   ├── v5_trl_math_native.jsonl             # Real TRL native per-completion export (authored tasks)
+│   ├── v5_generic_qa_synthetic.jsonl        # Synthetic second task with different field names
+│   ├── v5_generic_qa_mapping.yaml           # Explicit generic field mapping
 │   ├── tool_use_predictions_demo.jsonl      # Synthetic Tool-Use multi-step predictions
 │   ├── text_to_sql_tasks.jsonl              # Synthetic single-DB vs multi-DB SQL tasks
 │   ├── text_to_sql_predictions_demo.jsonl   # Synthetic SQL predictions (false-positive demo)
 │   └── v2_trace_sample.jsonl                # Sanitized v2.0 real-output mechanism traces
 ├── scripts/                      # 4070 VRAM benchmark, KL gradient check, experiment suite
 ├── src/verirl/
-│   ├── adapters/                 # TRL (VeriRLTRLCallback) & generic YAML log adapters
+│   ├── adapters/                 # TRL native/flat, manual callback, and generic YAML log adapters
 │   ├── algorithms/               # White-box SFT, Online DPO, GRPO/Dr.GRPO, KL, Advantages
 │   ├── data/                     # Deterministic EN/ZH tri-state Tool-Use data generator
-│   ├── diagnostics/              # Reward hacking metrics & Markdown/JSON report engine
+│   ├── diagnostics/              # Reward-hacking metrics, traceable group index, advantage audits
 │   ├── diagnostics/gradients.py  # Optional torch-free norm/cosine diagnostics for explicit gradients
 │   ├── rollout/                  # Exact left-pad logprobs & single-GPU group sampler
 │   ├── verifiers/                # Base protocol, evaluation, tool_use & text_to_sql plugins
-│   ├── cli.py                    # CLI: diagnose / convert / eval / train / compare
+│   ├── cli.py                    # CLI: diagnose / audit-advantages / convert / eval / train / compare
 │   ├── compare.py                # Multi-run paired comparison & win/tie/loss reporting
 │   ├── policy_compare.py         # Item-aligned policy degradation, transitions & cluster intervals
 │   ├── schema.py                 # Strict RolloutRecord JSONL protocol

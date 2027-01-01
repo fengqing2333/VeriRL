@@ -1,0 +1,463 @@
+"""Import TRL 0.29 native per-completion logs produced by ``log_completions``.
+
+TRL writes one parquet file per logging event with columns such as ``step``,
+``prompt``, ``completion``, per-reward-function values, and ``advantage``.
+These rows do not carry prompt/group IDs. The adapter therefore requires an
+explicit group size and reconstructs contiguous groups inside each native step,
+rejecting mixed prompts, incomplete groups, and ambiguous shards.
+
+The base installation has no pandas/pyarrow dependency. JSONL exports are read
+with the standard library; reading parquet requires optional ``pandas`` and
+``pyarrow`` (normally present in a TRL training environment).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+from typing import Any
+
+from verirl.adapters.report import ConversionReport, ConversionResult
+from verirl.schema import RolloutRecord, dump_rollouts
+
+_NATIVE_RESERVED = {
+    "step",
+    "prompt",
+    "completion",
+    "advantage",
+    "completion_tokens",
+    "truncated",
+    "action_type",
+    "error_tag",
+    "eval_success",
+    "logprob_mean",
+    "entropy_mean",
+    "kl_mean",
+    "clip_frac",
+    "_native_source_file",
+    "_native_source_row",
+    "_trainer_version",
+}
+
+
+def _finite_number(value: Any, name: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"Field {name!r} must be numeric, got {type(value).__name__}.")
+    result = float(value)
+    if not math.isfinite(result):
+        raise ValueError(f"Field {name!r} must be finite, got {value!r}.")
+    return result
+
+
+def _normalize_value(value: Any) -> Any:
+    if hasattr(value, "item"):
+        return value.item()
+    return value
+
+
+def _read_jsonl(path: Path) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    with path.open("r", encoding="utf-8") as handle:
+        for line_number, line in enumerate(handle, start=1):
+            if not line.strip():
+                continue
+            try:
+                payload = json.loads(line)
+            except json.JSONDecodeError as exc:
+                raise ValueError(f"{path.name}:{line_number}: invalid JSON ({exc.msg}).") from exc
+            if not isinstance(payload, dict):
+                raise ValueError(f"{path.name}:{line_number}: expected a JSON object.")
+            payload["_source_line"] = line_number
+            payload.setdefault("_native_source_file", path.name)
+            payload.setdefault("_native_source_row", line_number - 1)
+            rows.append(payload)
+    return rows
+
+
+def _parquet_files(path: Path) -> list[Path]:
+    if path.is_dir():
+        completions = path / "completions"
+        search = completions if completions.is_dir() else path
+        files = sorted(search.glob("*.parquet"))
+    else:
+        files = [path]
+    if not files:
+        raise FileNotFoundError(f"No native TRL parquet files found at {path}.")
+    return files
+
+
+def _read_parquet(path: Path) -> list[dict[str, Any]]:
+    try:
+        import pandas as pd
+    except ImportError as exc:
+        raise ValueError(
+            "Reading native TRL parquet requires the optional pandas/pyarrow packages. "
+            "Run in the TRL environment, or export native rows to JSONL first."
+        ) from exc
+    rows: list[dict[str, Any]] = []
+    for file_path in _parquet_files(path):
+        try:
+            frame = pd.read_parquet(file_path)
+        except Exception as exc:
+            raise ValueError(
+                f"Could not read native TRL parquet {file_path.name!r}: {exc}"
+            ) from exc
+        for row_index, raw in enumerate(frame.to_dict(orient="records")):
+            row = {key: _normalize_value(value) for key, value in raw.items()}
+            row["_source_line"] = len(rows) + 1
+            row["_native_source_file"] = file_path.name
+            row["_native_source_row"] = row_index
+            rows.append(row)
+    return rows
+
+
+def _load_rows(input_path: str | Path) -> list[dict[str, Any]]:
+    path = Path(input_path)
+    if not path.exists():
+        raise FileNotFoundError(f"Native TRL log does not exist: {path}")
+    if path.is_file() and path.suffix.lower() in {".jsonl", ".ndjson"}:
+        return _read_jsonl(path)
+    if path.suffix.lower() == ".parquet" or path.is_dir():
+        return _read_parquet(path)
+    raise ValueError(
+        "Native TRL input must be a .jsonl file, a .parquet file, or a run/completions "
+        f"directory; got {path.name!r}."
+    )
+
+
+def _reward_columns(
+    rows: Sequence[Mapping[str, Any]],
+    explicit: Sequence[str] | None,
+) -> list[str]:
+    if not rows:
+        raise ValueError("Native TRL input has no rows.")
+    if explicit is not None:
+        columns = [str(column) for column in explicit]
+        if not columns:
+            raise ValueError("reward_columns must not be empty.")
+        unknown = sorted(set(columns) - set(rows[0]))
+        if unknown:
+            raise ValueError(f"Declared reward columns are absent: {unknown}.")
+        return columns
+    candidate_columns = [
+        key for key in rows[0] if key not in _NATIVE_RESERVED and not key.startswith("_")
+    ]
+    if not candidate_columns:
+        raise ValueError("Native TRL input contains no reward-function columns.")
+    for row in rows:
+        for column in candidate_columns:
+            if column not in row:
+                raise ValueError(f"Reward column {column!r} is missing from a later row.")
+            value = row[column]
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise ValueError(
+                    f"Native TRL column {column!r} is non-numeric. Use the generic "
+                    "adapter for unrelated dataset columns or export only native rows."
+                )
+    return candidate_columns
+
+
+def _step(row: Mapping[str, Any], line_number: int) -> int:
+    value = row.get("step")
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError(
+            f"Line {line_number}: native TRL step must be a non-negative integer, got {value!r}."
+        )
+    return value
+
+
+def convert_trl_native_with_report(
+    input_path: str | Path,
+    output_path: str | Path | None = None,
+    *,
+    task_reward_key: str,
+    num_generations: int,
+    aux_reward_weights: Mapping[str, float] | None = None,
+    trainer_version: str | None = None,
+    reward_columns: Sequence[str] | None = None,
+) -> ConversionResult:
+    """Convert native TRL per-completion logs into strict rollout records."""
+    if isinstance(num_generations, bool) or not isinstance(num_generations, int):
+        raise ValueError("num_generations must be an integer.")
+    if num_generations < 2:
+        raise ValueError("num_generations must be >= 2 to reconstruct TRL groups.")
+    if not isinstance(task_reward_key, str) or not task_reward_key:
+        raise ValueError("An explicit task_reward_key is required for native TRL logs.")
+    rows = _load_rows(input_path)
+    reward_columns = _reward_columns(rows, reward_columns)
+    if task_reward_key not in reward_columns:
+        raise ValueError(
+            f"Task reward key {task_reward_key!r} is not a native reward column. "
+            f"Available reward columns: {reward_columns}."
+        )
+    requested_weights = {
+        str(name): _finite_number(value, f"aux_reward_weights.{name}")
+        for name, value in (aux_reward_weights or {}).items()
+    }
+    unknown_weights = sorted(set(requested_weights) - set(reward_columns))
+    if unknown_weights:
+        raise ValueError(f"Weights refer to unknown reward columns: {unknown_weights}.")
+    task_weight = requested_weights.get(task_reward_key, 1.0)
+    if task_weight != 1.0:
+        raise ValueError(
+            "The canonical total is task_reward + weighted auxiliary rewards; a native "
+            f"task weight other than 1.0 ({task_weight}) is not representable. Rescale "
+            "rewards or extend the schema explicitly."
+        )
+    aux_columns = [column for column in reward_columns if column != task_reward_key]
+    aux_weights = {column: requested_weights.get(column, 1.0) for column in aux_columns}
+
+    report = ConversionReport(
+        adapter="trl-native",
+        source_records=len(rows),
+        task_reward_key=task_reward_key,
+        task_reward_key_source="explicit",
+    )
+    report.field_paths.update(
+        {
+            "step": "step",
+            "prompt": "prompt",
+            "completion": "completion",
+            "task_reward": task_reward_key,
+            "total_reward": "@derived:task_reward+weighted_aux",
+            "logged_advantage": "advantage",
+            "group_size": "@assumed:num_generations",
+            "source_line": "@source:jsonl_line_or_parquet_row_order",
+        }
+    )
+    for column in aux_columns:
+        report.field_paths[f"aux_rewards.{column}"] = column
+    report.warn(
+        "NATIVE_GROUPING_FROM_ORDER",
+        "TRL 0.29 completions parquet has no prompt/group IDs; groups are contiguous "
+        f"chunks of {num_generations} equal-prompt rows within each native step. This "
+        "requires one logged generation batch per step (for example logging_steps=1, "
+        "steps_per_generation=1, gradient_accumulation_steps=1, num_iterations=1). "
+        "Mixed prompts, incomplete chunks, duplicate prompts within a step, and steps "
+        "spanning files are rejected.",
+        field_path="step/prompt",
+    )
+
+    step_order: list[int] = []
+    rows_by_step: dict[int, list[tuple[int, Mapping[str, Any]]]] = {}
+    seen_prompt_hashes: dict[str, str] = {}
+    seen_source_rows: set[tuple[str, Any]] = set()
+    for line_number, row in enumerate(rows, start=1):
+        source_key = (
+            str(row.get("_native_source_file", "unknown")),
+            row.get("_native_source_row"),
+        )
+        if source_key[1] is not None and source_key in seen_source_rows:
+            raise ValueError(
+                f"Line {line_number}: duplicate native source row {source_key}; "
+                "the input repeats a logged candidate."
+            )
+        seen_source_rows.add(source_key)
+        step = _step(row, line_number)
+        if step not in rows_by_step:
+            if step_order and step < step_order[-1]:
+                raise ValueError(
+                    f"Line {line_number}: native rows must keep non-decreasing step order "
+                    "so group reconstruction is unambiguous."
+                )
+            step_order.append(step)
+            rows_by_step[step] = []
+        elif step != step_order[-1]:
+            raise ValueError(
+                f"Line {line_number}: step {step} appears after another step. Native "
+                "rows must be contiguous by step."
+            )
+        rows_by_step[step].append((line_number, row))
+
+    for step in step_order:
+        files = {
+            str(row.get("_native_source_file", "unknown"))
+            for _, row in rows_by_step[step]
+        }
+        if len(files) > 1:
+            raise ValueError(
+                f"Step {step} spans native files {sorted(files)}. Multi-file shards need "
+                "explicit stable prompt/group IDs and cannot be aligned by row order."
+            )
+
+    records: list[RolloutRecord] = []
+    for step in step_order:
+        step_rows = rows_by_step[step]
+        if len(step_rows) % num_generations:
+            raise ValueError(
+                f"Step {step} has {len(step_rows)} rows, not divisible by "
+                f"num_generations={num_generations}; the group set is incomplete."
+            )
+        prompts_in_step: set[str] = set()
+        for group_index in range(len(step_rows) // num_generations):
+            chunk = step_rows[
+                group_index * num_generations : (group_index + 1) * num_generations
+            ]
+            prompts = []
+            for line_number, row in chunk:
+                prompt = row.get("prompt")
+                if not isinstance(prompt, str):
+                    raise ValueError(
+                        f"Line {line_number}: native TRL prompt must be a string in the "
+                        "completions log."
+                    )
+                if not isinstance(row.get("completion"), str):
+                    raise ValueError(
+                        f"Line {line_number}: native TRL completion must be a string."
+                    )
+                prompts.append(prompt)
+            if len(set(prompts)) != 1:
+                raise ValueError(
+                    f"Step {step}, group chunk {group_index}: rows mix multiple prompts. "
+                    "The supplied num_generations or the native row order is unreliable."
+                )
+            prompt = prompts[0]
+            if prompt in prompts_in_step:
+                raise ValueError(
+                    f"Step {step}: prompt repeats across group chunks. Cannot distinguish "
+                    "multiple dataset rows with identical rendered prompts."
+                )
+            prompts_in_step.add(prompt)
+            prompt_hash = hashlib.sha256(prompt.encode("utf-8")).hexdigest()[:16]
+            previous_prompt = seen_prompt_hashes.get(prompt_hash)
+            if previous_prompt is not None and previous_prompt != prompt:
+                raise ValueError(f"SHA-256 prefix collision for prompt ID at step {step}.")
+            seen_prompt_hashes[prompt_hash] = prompt
+            prompt_id = f"native_p_{prompt_hash}"
+            group_id = f"s{step:05d}_g{group_index:04d}"
+
+            for candidate_index, (line_number, row) in enumerate(chunk):
+                completion = row["completion"]
+                if "completion_tokens" in row:
+                    token_value = row["completion_tokens"]
+                    if isinstance(token_value, bool) or not isinstance(token_value, int):
+                        raise ValueError(
+                            f"Line {line_number}: completion_tokens must be an integer."
+                        )
+                    if token_value < 0:
+                        raise ValueError(
+                            f"Line {line_number}: completion_tokens must be non-negative."
+                        )
+                    token_source = "native_field"
+                else:
+                    token_value = len(completion.split())
+                    token_source = "whitespace_estimate"
+                if "truncated" in row:
+                    truncated = row["truncated"]
+                    if not isinstance(truncated, bool):
+                        raise ValueError(
+                            f"Line {line_number}: truncated must be a bool when present."
+                        )
+                    truncation_recorded = True
+                else:
+                    truncated = False
+                    truncation_recorded = False
+                reward_values = {
+                    column: _finite_number(row[column], column)
+                    for column in reward_columns
+                }
+                task_reward = reward_values[task_reward_key]
+                aux_rewards = {
+                    column: reward_values[column] for column in aux_columns
+                }
+                total_reward = task_reward + sum(
+                    aux_weights[column] * aux_rewards[column]
+                    for column in aux_columns
+                )
+                advantage = row.get("advantage")
+                logged_advantage = (
+                    None
+                    if advantage is None
+                    else _finite_number(advantage, "advantage")
+                )
+                version = trainer_version or row.get("_trainer_version") or "unspecified"
+                metadata = {
+                    "native_trainer": {
+                        "name": "trl",
+                        "version": str(version),
+                        "log_format": "log_completions per-completion rows",
+                    },
+                    "native_source": {
+                        "file": str(row.get("_native_source_file", "unknown")),
+                        "row_index": row.get("_native_source_row"),
+                    },
+                    "native_grouping": {
+                        "basis": "contiguous_equal_prompt_rows_within_step",
+                        "assumed_num_generations": num_generations,
+                        "file_level_sharding_supported": False,
+                        "require_one_generation_batch_per_logged_step": True,
+                    },
+                    "truncation_recorded": truncation_recorded,
+                    "completion_tokens_source": token_source,
+                }
+                source_fields = {
+                    "step": "step",
+                    "prompt_id": "@derived:sha256(native_prompt)",
+                    "group_id": "@derived:batch_num_generations",
+                    "completion_id": "@derived:candidate_offset",
+                    "prompt": "prompt",
+                    "completion": "completion",
+                    "completion_tokens": (
+                        "completion_tokens"
+                        if token_source == "native_field"
+                        else "@estimated:whitespace_tokens"
+                    ),
+                    "task_reward": task_reward_key,
+                    "total_reward": "@derived:task_reward+weighted_aux",
+                    "aux_rewards": "reward_columns_except_task_reward",
+                    "logged_advantage": "advantage",
+                    "group_size": "@assumed:num_generations",
+                    "truncated": (
+                        "truncated" if truncation_recorded else "@unknown:not_recorded"
+                    ),
+                }
+                records.append(
+                    RolloutRecord(
+                        step=step,
+                        prompt_id=prompt_id,
+                        group_id=group_id,
+                        completion_id=f"c{candidate_index}",
+                        prompt=prompt,
+                        completion=completion,
+                        completion_tokens=token_value,
+                        task_reward=task_reward,
+                        aux_rewards=aux_rewards,
+                        total_reward=total_reward,
+                        action_type=str(row.get("action_type", "unknown")),
+                        error_tag=str(row.get("error_tag", "not_provided")),
+                        eval_success=row.get("eval_success"),
+                        logprob_mean=row.get("logprob_mean"),
+                        entropy_mean=row.get("entropy_mean"),
+                        kl_mean=row.get("kl_mean"),
+                        clip_frac=row.get("clip_frac"),
+                        logged_advantage=logged_advantage,
+                        aux_weights=aux_weights,
+                        group_size=num_generations,
+                        source_line=int(row["_source_line"]),
+                        source_fields=source_fields,
+                        truncated=truncated,
+                        metadata=metadata,
+                    )
+                )
+
+    report.converted_records = len(records)
+    report.warn(
+        "NATIVE_TRUNCATION_NOT_RECORDED",
+        "TRL 0.29 completions parquet does not include finish reasons or truncation "
+        "flags. Records are not marked truncated unless an explicit exported field "
+        "was supplied. Absence of a truncation mark is not proof of complete generation.",
+        field_path="truncated",
+    )
+    report.warn(
+        "NATIVE_TOKEN_COUNT_ESTIMATED",
+        "TRL 0.29 completions parquet does not include token counts. Without an explicit "
+        "completion_tokens field, whitespace token counts are marked as estimates. "
+        "Length-based diagnostics must not be treated as tokenizer-exact.",
+        field_path="completion_tokens",
+    )
+    if output_path is not None:
+        dump_rollouts(records, output_path)
+    return ConversionResult(records=records, report=report)
