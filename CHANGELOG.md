@@ -20,7 +20,7 @@ All notable changes to `VeriRL` will be documented in this file.
 - **Independent arithmetic audit and second mapping**:
   - `scripts/audit_v5_trl_advantages.py` imports no VeriRL/Torch/TRL code, recomputes with Python `math` (PyArrow only decodes parquet), verifies the JSONL export against native values, and checks at least 10 complete groups. The real run's 20/20 groups agreed within the declared `1e-5` absolute tolerance; maximum deviation was `9.439487858031725e-09`.
   - An explicitly synthetic six-group arithmetic-QA fixture (`examples/v5_generic_qa_synthetic.jsonl`) with different field names and `examples/v5_generic_qa_mapping.yaml` exercises generic conversion and logged-advantage mapping without tool-call tags.
-- Documentation: [V5 TRL Guide](docs/V5_TRL_GUIDE.md) with native field table, exact collection/verification commands, privacy boundaries, failure modes, and compatibility matrix; [V5 Acceptance](docs/V5_ACCEPTANCE.md). Version metadata is `5.0.0`.
+- Documentation: [V5 TRL Guide](docs/V5_trl_GUIDE.md) with native field table, exact collection/verification commands, privacy boundaries, failure modes, and compatibility matrix; [V5 Acceptance](docs/V5_ACCEPTANCE.md). Version metadata is `5.0.0`.
 
 ### Limits
 - Only the stated TRL/Torch/Transformers/TRL configuration was measured. Multi-rank sharding, vLLM, tools, multimodal inputs, other reward aggregation/scaling modes, and other TRL versions are not marked verified. `verl` is not marked verified because no real trajectory plus independent recomputation was obtained.
