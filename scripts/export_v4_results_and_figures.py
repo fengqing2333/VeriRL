@@ -705,7 +705,7 @@ def generate_v4_figures(summary: Mapping[str, Any], runs_root: Path, fig_dir: Pa
     ax.set_xlabel("Hard-Negative False Call Rate (%)  [Lower is Better]")
     ax.set_ylabel("Available Complete Exact Call (%)  [Higher is Better]")
     ax.set_title("A. Call Accuracy vs. Hard-Negative False Call (K=5)")
-    ax.legend(fontsize=8, loc="lower right")
+    ax.legend(fontsize=8, loc="lower left")
 
     ax2 = axes[1]
     seeds = [c["sft_seed"] for c in summary["cells"]["B1_easy_neg"]]

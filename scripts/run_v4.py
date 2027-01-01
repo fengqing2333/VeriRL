@@ -75,7 +75,7 @@ from verirl.verifiers.tool_use_v4 import (  # noqa: E402
 MODEL_NAME_DEFAULT = "Qwen/Qwen2.5-1.5B-Instruct"
 V4_ALGO_VERSION = "v4.2_rep1"
 V4_JOBS_LOG = Path(".local/v4/JOBS.jsonl")
-V4_GPU_BUDGET_CAP_SECONDS = 30.0 * 3600.0
+V4_GPU_BUDGET_CAP_SECONDS: float | None = None  # Removed per user request (unlimited GPU time)
 
 # C2 pre-unseal lock: pinned frozen data & historical reference digests (immutable across V4.3)
 LOCKED_V4_3_ASSETS: dict[str, Any] = {
@@ -169,7 +169,7 @@ def _check_gpu_budget_cap() -> float:
         for line in V4_JOBS_LOG.read_text(encoding="utf-8").splitlines()
         if line.strip()
     )
-    if used >= V4_GPU_BUDGET_CAP_SECONDS:
+    if V4_GPU_BUDGET_CAP_SECONDS is not None and used >= V4_GPU_BUDGET_CAP_SECONDS:
         raise RuntimeError(
             f"V4 cumulative GPU cap reached: {used / 3600:.3f}h >= "
             f"{V4_GPU_BUDGET_CAP_SECONDS / 3600:.3f}h."

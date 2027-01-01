@@ -2,6 +2,27 @@
 
 All notable changes to `VeriRL` will be documented in this file.
 
+## [4.0.0] - 2027-01-01
+
+### Added
+- **V4.0 Zero-Training Diagnosis & Hardened V3 Auditor (`scripts/audit_v3_independent.py`, `runs/v4/v4_0/`)**:
+  - Verified V3 baseline (`28/28` runs exact, 17 `finance_fx` itemized) and added 4 TDD hardening tests covering empty dirs, missing files, duplicate/missing IDs, and offsetting per-item errors.
+  - Executed clean `repetition_penalty=1.0` V4.0 24-scenario 5-factor zero-training diagnostic across three frozen V3 checkpoints (`0.0%` 4-cell all-pass on schema-identical `base_2tools`; `hard_fc = 66.7% / 75.0% / 81.2%`, with `95%–100%` being in-list wrong-purpose calls).
+- **V4.1 Zero-Shortcut Reciprocal Data Generator & Strict Evaluator (`src/verirl/data/tool_use_v4.py`, `src/verirl/verifiers/tool_use_v4.py`, `scripts/audit_v4_independent.py`)**:
+  - Resolved Codex High pre-training audit (`ctx_f9363b5d0014`: C1 purpose-blind schema shortcut + M1–M7 + m1–m2) by enforcing 100% identical parameter schemas across 18 disjoint reciprocal tool families, positive-only descriptions, zero cross-split leakage, and strict `tool_use_v4.2` scoring (leading `<think>` only, strict JSON keys/types/overflow checks, 16-category error taxonomy, pure-CPU zero-`torch` independent auditor).
+- **V4.2 Root-Cause Fixes, Dev Screening & Equal-FC Threshold Diagnostic (`scripts/run_v4.py`)**:
+  - Diagnosed and fixed Qwen2.5-1.5B-Instruct's inherited `generation_config.repetition_penalty=1.1` greedy-decoding collapse (enforcing `repetition_penalty=1.0`) and RTX 4070 WDDM spill (`batch_size=2, grad_accum_steps=4`, `5.3 GiB` peak).
+  - Screened 12-step GRPO (`R0=61.67%`, `R1=60.00%` vs `B2=66.67%`) and derived algebraic equivalence of unweighted two-stage binary CE vs. 3-way Action-CE; kept RL out of formal confirmation.
+- **V4.3 Pre-Registered 5-Seed Formal Confirmation, Unseen BFCL v3 Transfer & Report (`docs/V4_PROTOCOL.md`, `docs/EXPERIMENTS_V4.md`, `scripts/export_v4_results_and_figures.py`, `docs/figures/v4_*.png`)**:
+  - Resolved Codex High pre-unseal audit (`ctx_34570e5428ea`: C1–C2, M1–M6) with cryptographic SHA-256 pre-unseal locking at `682f5f3` (`docs/V4_PROTOCOL.md` SHA-256 `fff761dd...`).
+  - Executed `16/16` formal runs (`B0` ref + `5` seeds × `{B1_easy_neg, B2_hard_neg, B2_mix_neg}`, `exact_agreement=true`, `max_rate_diff=2.22e-16`) plus `16/16` unseen deduplicated BFCL v3 evals (`150 simple + 139 irrelevance`, zero V3 overlap):
+    - **Confirmatory `B2_hard − B1_easy`**: 4-cell **`+21.25 pp`** (`72.08% vs 50.83%`, hierarchical 95% CI `[+12.50, +29.58]`, 5/5 wins, `supported`), `hard_4cell +52.50 pp`, `hard_fc −28.25 pp` (`0.33% vs 28.58%`), oracle `AUROC 0.9998 vs 0.9467` & `rec@fc<=2% 100.0% vs 39.5%` (`consistent_with_semantic_separation`).
+    - **Honest Tradeoffs & Negative OOD Finding**: `avail_missing` dropped `−10.50 pp` (`78.00% vs 88.50%`, misses `≥ −2 pp` guardrail); cold-start 4-cell SFT severely degraded unseen BFCL `simple` (`B0 63.33% → B1 29.47% / B2_mix 22.27% / B2 11.60%`) while suppressing `irrelevance` false calls (`4.32% → 0.29%–0.43%`).
+
+### Changed
+- Removed the hard `V4_GPU_BUDGET_CAP_SECONDS` cap in `scripts/run_v4.py` (set to `None`) per explicit user request (`2027-01-01`).
+- Updated `v4_tradeoff_and_cross_seed.png` Panel A legend placement to `lower left` so `B0` is unoccluded.
+
 ## [3.0.0] - 2026-12-31
 
 ### Added
