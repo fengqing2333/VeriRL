@@ -430,6 +430,10 @@ class TextToSQLVerifier(TrainingVerifier):
     """Training verifier for Text-to-SQL with weak (single-DB) and strict (multi-DB) modes."""
 
     name = "text_to_sql"
+    SUPPORTED_RECIPES = VALID_RECIPES
+    SUPPORTS_STRICT_VERIFIER = True
+    DEFAULT_RECIPE = "R1"
+    DEFAULT_STRICT_VERIFIER = False
 
     def __init__(
         self,

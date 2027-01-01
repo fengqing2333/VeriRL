@@ -748,6 +748,10 @@ class ToolUseVerifier(TrainingVerifier):
     """Training verifier for tri-state tool-use with R0/R1/R2/R3 reward recipes."""
 
     name = "tool_use"
+    SUPPORTED_RECIPES = VALID_RECIPES
+    SUPPORTS_STRICT_VERIFIER = True
+    DEFAULT_RECIPE = "R1"
+    DEFAULT_STRICT_VERIFIER = False
 
     def __init__(
         self,

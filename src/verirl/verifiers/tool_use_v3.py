@@ -381,6 +381,10 @@ class ToolUseV3Verifier(TrainingVerifier):
     """Training verifier for V3 minimal-pair tool-use tasks."""
 
     name = "tool_use_v3"
+    SUPPORTED_RECIPES = VALID_RECIPES
+    SUPPORTS_STRICT_VERIFIER = True
+    DEFAULT_RECIPE = "R1"
+    DEFAULT_STRICT_VERIFIER = True
 
     def __init__(
         self,

@@ -7,7 +7,7 @@ import json
 import math
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +15,73 @@ from verirl.schema import DEFAULT_REWARD_TOL, RolloutRecord, RolloutValidationEr
 
 _VERIFIER_REGISTRY: dict[str, Callable[..., TrainingVerifier]] = {}
 _EVALUATOR_REGISTRY: dict[str, Callable[..., HeldoutEvaluator]] = {}
+_AGGREGATOR_REGISTRY: dict[str, Callable[..., dict[str, Any]]] = {}
+_AGGREGATION_METADATA: dict[str, AggregationMetadata] = {}
+
+
+@dataclass(frozen=True, slots=True)
+class PluginCapabilities:
+    """Declared construction capabilities of a built-in verifier plugin."""
+
+    name: str
+    recipes: tuple[str, ...]
+    supports_strict_verifier: bool
+    default_recipe: str | None
+    default_strict_verifier: bool
+    declared: bool = True
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "name": self.name,
+            "recipes": list(self.recipes),
+            "supports_strict_verifier": self.supports_strict_verifier,
+            "default_recipe": self.default_recipe,
+            "default_strict_verifier": self.default_strict_verifier,
+            "declared": self.declared,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class AggregationMetadata:
+    """Plugin-owned labels and denominators for report rendering."""
+
+    primary_metric: str
+    primary_label: str
+    primary_scope: str
+    item_metric: str | None = None
+    item_label: str | None = None
+    item_count_field: str | None = None
+    item_total_field: str | None = None
+    scenario_metric: str | None = None
+    scenario_label: str | None = None
+    scenario_score_field: str | None = None
+    scenario_total_field: str | None = None
+    notes: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+def _capabilities_from_factory(name: str, factory: Callable[..., Any]) -> PluginCapabilities:
+    recipes = getattr(factory, "SUPPORTED_RECIPES", None)
+    supports_strict = getattr(factory, "SUPPORTS_STRICT_VERIFIER", None)
+    if recipes is None or supports_strict is None:
+        return PluginCapabilities(
+            name=name,
+            recipes=(),
+            supports_strict_verifier=False,
+            default_recipe=None,
+            default_strict_verifier=False,
+            declared=False,
+        )
+    return PluginCapabilities(
+        name=name,
+        recipes=tuple(str(recipe).upper() for recipe in recipes),
+        supports_strict_verifier=bool(supports_strict),
+        default_recipe=getattr(factory, "DEFAULT_RECIPE", None),
+        default_strict_verifier=bool(getattr(factory, "DEFAULT_STRICT_VERIFIER", False)),
+        declared=True,
+    )
 
 
 def _require_non_empty_str(value: Any, name: str) -> str:
@@ -334,11 +401,76 @@ def register_evaluator(
 
 
 def get_verifier(name: str, **kwargs: Any) -> TrainingVerifier:
-    """Instantiate a registered TrainingVerifier by name."""
+    """Instantiate a verifier after rejecting undeclared recipe/strict combinations."""
     if name not in _VERIFIER_REGISTRY:
         available = ", ".join(sorted(_VERIFIER_REGISTRY)) or "(none)"
         raise KeyError(f"Unknown verifier '{name}'. Available: {available}.")
-    return _VERIFIER_REGISTRY[name](**kwargs)
+    factory = _VERIFIER_REGISTRY[name]
+    capabilities = _capabilities_from_factory(name, factory)
+    if capabilities.declared:
+        if "recipe" in kwargs and kwargs["recipe"] is not None:
+            requested = str(kwargs["recipe"]).upper()
+            if requested not in capabilities.recipes:
+                raise ValueError(
+                    f"Verifier '{name}' does not support recipe {kwargs['recipe']!r}. "
+                    f"Supported recipes: {', '.join(capabilities.recipes)}."
+                )
+        if "strict_verifier" in kwargs and not capabilities.supports_strict_verifier:
+            raise ValueError(
+                f"Verifier '{name}' does not support strict_verifier; "
+                "its task protocol always uses the plugin-defined strict evaluator."
+            )
+    return factory(**kwargs)
+
+
+def build_verifier(
+    name: str,
+    *,
+    recipe: str | None = None,
+    strict_verifier: bool | None = None,
+) -> TrainingVerifier:
+    """Capability-aware constructor shared by CLI and Python callers."""
+    kwargs: dict[str, Any] = {}
+    if recipe is not None:
+        kwargs["recipe"] = recipe
+    if strict_verifier is not None:
+        kwargs["strict_verifier"] = strict_verifier
+    return get_verifier(name, **kwargs)
+
+
+def get_plugin_capabilities(name: str) -> PluginCapabilities:
+    if name not in _VERIFIER_REGISTRY:
+        available = ", ".join(sorted(_VERIFIER_REGISTRY)) or "(none)"
+        raise KeyError(f"Unknown verifier '{name}'. Available: {available}.")
+    return _capabilities_from_factory(name, _VERIFIER_REGISTRY[name])
+
+
+def list_plugin_capabilities() -> list[PluginCapabilities]:
+    return [
+        _capabilities_from_factory(name, _VERIFIER_REGISTRY[name])
+        for name in sorted(_VERIFIER_REGISTRY)
+    ]
+
+
+def register_aggregator(
+    name: str,
+    function: Callable[..., dict[str, Any]],
+    *,
+    metadata: AggregationMetadata | None = None,
+) -> None:
+    """Register an optional plugin-owned scenario/paired aggregation implementation."""
+    key = _require_non_empty_str(name, "name")
+    _AGGREGATOR_REGISTRY[key] = function
+    if metadata is not None:
+        _AGGREGATION_METADATA[key] = metadata
+
+
+def get_aggregator(name: str) -> Callable[..., dict[str, Any]] | None:
+    return _AGGREGATOR_REGISTRY.get(name)
+
+
+def get_aggregation_metadata(name: str) -> AggregationMetadata | None:
+    return _AGGREGATION_METADATA.get(name)
 
 
 def get_evaluator(name: str, **kwargs: Any) -> HeldoutEvaluator:
@@ -416,6 +548,7 @@ def to_rollout_record(
         merged_meta["variant"] = example.variant
     if eval_result is not None:
         merged_meta["failure_category"] = eval_result.failure_category
+        merged_meta["eval_failure_category"] = eval_result.failure_category
         merged_meta["copied_distractor"] = eval_result.copied_distractor
     if metadata:
         merged_meta.update(copy.deepcopy(dict(metadata)))

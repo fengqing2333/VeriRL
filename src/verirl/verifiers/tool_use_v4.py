@@ -26,11 +26,13 @@ from typing import Any
 
 from verirl.schema import RolloutRecord
 from verirl.verifiers.base import (
+    AggregationMetadata,
     EvalResult,
     HeldoutEvaluator,
     TaskExample,
     TrainingVerifier,
     VerifierResult,
+    register_aggregator,
     register_evaluator,
     register_verifier,
 )
@@ -472,6 +474,10 @@ class ToolUseV4Verifier(TrainingVerifier):
     """Strict V4 training verifier supporting R0, R1 (strict + format), and R2 (fc penalty)."""
 
     name = "tool_use_v4"
+    SUPPORTED_RECIPES = ("R0", "R1", "R2")
+    SUPPORTS_STRICT_VERIFIER = False
+    DEFAULT_RECIPE = "R1"
+    DEFAULT_STRICT_VERIFIER = False
 
     def __init__(
         self,
@@ -711,6 +717,15 @@ def compute_v4_metrics(
         "num_items": len(tasks),
         "four_cell_all_pass_family_weighted": fam_weighted,
         "four_cell_all_pass_flat": flat_four_cell,
+        "four_cell_scenario_score_sum": sum(
+            o["scenario_four_cell_score"] for o in scenario_outcomes
+        ),
+        "four_cell_scenarios_fully_passed": sum(
+            1 for o in scenario_outcomes if o["scenario_four_cell_score"] == 1.0
+        ),
+        "four_cell_scenarios_half_passed": sum(
+            1 for o in scenario_outcomes if o["scenario_four_cell_score"] == 0.5
+        ),
         "hard_four_cell_all_pass_family_weighted": (
             sum(hard_fams) / len(hard_fams) if hard_fams else None
         ),
@@ -718,6 +733,7 @@ def compute_v4_metrics(
             sum(easy_fams) / len(easy_fams) if easy_fams else None
         ),
         "overall_strict_success_rate": _safe_rate(strict_ok, len(tasks)),
+        "overall_strict_ok": strict_ok,
         "avail_complete_strict_rate": _safe_rate(
             cell_ok["avail_complete"], cell_tot["avail_complete"]
         ),
@@ -874,3 +890,33 @@ def compute_equal_false_call_threshold_check(
         ),
         "operating_points": operating_points,
     }
+
+
+register_aggregator(
+    "tool_use_v4",
+    compute_v4_metrics,
+    metadata=AggregationMetadata(
+        primary_metric="four_cell_all_pass_family_weighted",
+        primary_label="V4 primary: family-weighted scenario four-cell score",
+        primary_scope=(
+            "macro mean over tool families of per-family mean scenario scores; "
+            "the family count is the denominator, not the per-item count"
+        ),
+        item_metric="overall_strict_success_rate",
+        item_label="Per-item strict correctness (all six items per full scenario)",
+        item_count_field="overall_strict_ok",
+        item_total_field="num_items",
+        scenario_metric="four_cell_all_pass_flat",
+        scenario_label="Scenario four-cell score (flat mean; half credit per passed tier)",
+        scenario_score_field="four_cell_scenario_score_sum",
+        scenario_total_field="num_scenarios",
+        notes=(
+            "A V4 scenario contributes six predictions: two shared available cells plus one "
+            "unavailable_complete and one unavailable_missing cell in each of the easy and "
+            "hard negative tiers. Tier pass is 1 only when all four constituent cells pass; "
+            "scenario score is the mean of the two tier indicators (0, 0.5, or 1). Per-item "
+            "strict correctness and per-scenario four-cell accuracy therefore have different "
+            "units and denominators and must not be conflated."
+        ),
+    ),
+)

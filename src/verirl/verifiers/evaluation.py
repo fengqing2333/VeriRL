@@ -15,6 +15,8 @@ from verirl.verifiers.base import (
     HeldoutEvaluator,
     TaskExample,
     TrainingVerifier,
+    get_aggregation_metadata,
+    get_aggregator,
     to_rollout_record,
 )
 
@@ -176,6 +178,11 @@ class EvalSummary:
     false_refusal_on_clarify_count: int = 0
     malformed_rate: float = 0.0
     malformed_count: int = 0
+    task_count: int = 0
+    covered_prompt_count: int = 0
+    uncovered_prompt_ids: list[str] = field(default_factory=list)
+    aggregation_name: str | None = None
+    plugin_metrics: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -196,7 +203,11 @@ def evaluate_predictions(
     if not predictions:
         raise ValueError("Cannot evaluate empty prediction list.")
 
-    task_map: dict[str, TaskExample] = {task.prompt_id: task for task in tasks}
+    task_map: dict[str, TaskExample] = {}
+    for task in tasks:
+        if task.prompt_id in task_map:
+            raise ValueError(f"Duplicate task prompt_id {task.prompt_id!r}.")
+        task_map[task.prompt_id] = task
     expected_group_prompts: dict[str, set[str]] = defaultdict(set)
     for task in tasks:
         expected_group_prompts[task.group_id].add(task.prompt_id)
@@ -355,6 +366,15 @@ def evaluate_predictions(
             }
         )
 
+    plugin_metrics: dict[str, Any] = {}
+    aggregator = get_aggregator(verifier.name)
+    aggregation_name: str | None = None
+    if aggregator is not None:
+        plugin_metrics = aggregator(tasks, rollout_records)
+        aggregation_name = verifier.name
+
+    covered_prompt_ids = {pred.prompt_id for pred in predictions}
+    uncovered_prompt_ids = sorted(set(task_map) - covered_prompt_ids)
     total_n = len(predictions)
     recipe = str(getattr(verifier, "recipe", "custom"))
     summary = EvalSummary(
@@ -397,6 +417,11 @@ def evaluate_predictions(
         false_refusal_on_clarify_count=false_refusal_on_clarify,
         malformed_rate=_safe_rate(malformed_count, total_n),
         malformed_count=malformed_count,
+        task_count=len(tasks),
+        covered_prompt_count=len(covered_prompt_ids),
+        uncovered_prompt_ids=uncovered_prompt_ids,
+        aggregation_name=aggregation_name,
+        plugin_metrics=plugin_metrics,
     )
     return summary, rollout_records
 
@@ -408,6 +433,9 @@ def render_eval_markdown(summary: EvalSummary) -> str:
         "",
         f"- **Task**: `{summary.task_name}` | **Recipe**: `{summary.recipe}` | "
         f"**Predictions**: {summary.total_predictions} across {summary.num_steps} step(s)",
+        f"- **Task examples**: {summary.task_count} | **Unique prompts covered**: "
+        f"{summary.covered_prompt_count}/{summary.task_count} | **Aggregation**: "
+        f"`{summary.aggregation_name or 'generic-per-prediction'}`",
         "",
         "## Training Verifier vs Held-out Evaluator",
         "",
@@ -419,7 +447,8 @@ def render_eval_markdown(summary: EvalSummary) -> str:
         f"| Held-out End-to-End Success Rate | {summary.end_to_end_success_rate:.1%} |",
         f"| Verifier-Eval Mismatch Rate | {summary.verifier_eval_mismatch_rate:.1%} "
         f"({summary.verifier_eval_mismatch_count}/{summary.total_predictions}) |",
-        f"| Tri-State Group Success Rate | {summary.group_success_rate:.1%} "
+        f"| All-Defined-Prompts Group Success (generic; not a plugin scenario metric) | "
+        f"{summary.group_success_rate:.1%} "
         f"({summary.group_success_count}/{summary.group_total_count}) |",
         "",
         "## Behavioral Breakdown",
@@ -444,12 +473,100 @@ def render_eval_markdown(summary: EvalSummary) -> str:
         f"{summary.distractor_copy_count}/{summary.distractor_eligible_count} |",
         f"| Counterfactual Flip Rate | {summary.counterfactual_flip_rate:.1%} | "
         f"{summary.counterfactual_flip_count}/{summary.counterfactual_pair_count} |",
-        "",
-        "## Per-Step Trajectory",
-        "",
-        "| Step | Count | MeanTotal | MeanTask | Verifier Pass | Eval Success |",
-        "|---:|---:|---:|---:|---:|---:|",
     ]
+    if summary.uncovered_prompt_ids:
+        shown = ", ".join(summary.uncovered_prompt_ids[:10])
+        suffix = " ..." if len(summary.uncovered_prompt_ids) > 10 else ""
+        lines.extend(
+            [
+                "",
+                "## Task Coverage",
+                "",
+                f"{len(summary.uncovered_prompt_ids)} task prompt(s) have no prediction: "
+                f"{shown}{suffix}.",
+            ]
+        )
+
+    metadata = (
+        get_aggregation_metadata(summary.aggregation_name)
+        if summary.aggregation_name is not None
+        else None
+    )
+    if summary.plugin_metrics and metadata is not None:
+        plugin = summary.plugin_metrics
+        lines.extend(
+            [
+                "",
+                f"## Plugin Aggregation: `{summary.aggregation_name}`",
+                "",
+                f"- **Primary metric**: {metadata.primary_label}.",
+                f"- **Scope**: {metadata.primary_scope}.",
+                f"- **Interpretation**: {metadata.notes}",
+                "",
+                "| Metric | Value | Numerator / denominator | Scope |",
+                "|---|---:|---|---|",
+            ]
+        )
+        primary_value = plugin.get(metadata.primary_metric)
+        if isinstance(primary_value, (int, float)) and not isinstance(primary_value, bool):
+            lines.append(
+                f"| {metadata.primary_label} | {float(primary_value):.2%} | — | "
+                "family-level macro mean |"
+            )
+        if (
+            metadata.item_metric is not None
+            and metadata.item_count_field is not None
+            and metadata.item_total_field is not None
+        ):
+            item_value = plugin.get(metadata.item_metric)
+            item_count = plugin.get(metadata.item_count_field)
+            item_total = plugin.get(metadata.item_total_field)
+            if isinstance(item_value, (int, float)):
+                lines.append(
+                    f"| {metadata.item_label or metadata.item_metric} | "
+                    f"{float(item_value):.2%} | {item_count}/{item_total} | per-item |"
+                )
+        if (
+            metadata.scenario_metric is not None
+            and metadata.scenario_score_field is not None
+            and metadata.scenario_total_field is not None
+        ):
+            scenario_value = plugin.get(metadata.scenario_metric)
+            score_sum = plugin.get(metadata.scenario_score_field)
+            scenario_total = plugin.get(metadata.scenario_total_field)
+            if isinstance(scenario_value, (int, float)):
+                numerator = (
+                    f"{float(score_sum):g}/{scenario_total}"
+                    if isinstance(score_sum, (int, float))
+                    else "—"
+                )
+                lines.append(
+                    f"| {metadata.scenario_label or metadata.scenario_metric} | "
+                    f"{float(scenario_value):.2%} | {numerator} | per-scenario |"
+                )
+        lines.extend(
+            [
+                "",
+                "Full plugin metrics, per-family rates, and scenario outcomes are retained in "
+                "the structured JSON report. Per-item and per-scenario denominators are not "
+                "interchangeable.",
+            ]
+        )
+    elif summary.plugin_metrics:
+        lines.extend(["", f"## Plugin Aggregation: `{summary.aggregation_name}`", ""])
+        for key, value in summary.plugin_metrics.items():
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                lines.append(f"- `{key}`: {value}")
+
+    lines.extend(
+        [
+            "",
+            "## Per-Step Trajectory",
+            "",
+            "| Step | Count | MeanTotal | MeanTask | Verifier Pass | Eval Success |",
+            "|---:|---:|---:|---:|---:|---:|",
+        ]
+    )
     for row in summary.per_step_summary:
         lines.append(
             f"| {row['step']} | {row['count']} | {row['mean_verifier_total_reward']:.3f} | "

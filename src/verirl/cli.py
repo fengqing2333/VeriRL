@@ -17,9 +17,12 @@ from verirl.diagnostics import DiagnosticConfig, analyze_rollouts, write_report
 from verirl.schema import RolloutValidationError, dump_rollouts, load_rollouts
 from verirl.verifiers import (
     VALID_RECIPES,
+    build_verifier,
     evaluate_predictions,
+    get_aggregator,
     get_evaluator,
-    get_verifier,
+    get_plugin_capabilities,
+    list_plugin_capabilities,
     load_predictions,
     load_task_examples,
     write_eval_report,
@@ -181,6 +184,10 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Optional structured JSON comparison output path.",
     )
+    subparsers.add_parser(
+        "plugins",
+        help="List registered verifier plugins, supported recipes, strict modes, and aggregators.",
+    )
 
     return parser
 
@@ -256,17 +263,25 @@ def _cmd_eval(args: argparse.Namespace) -> int:
     try:
         tasks = load_task_examples(args.tasks)
         predictions = load_predictions(args.predictions)
-        verifier = get_verifier(
+        capabilities = get_plugin_capabilities(args.task)
+        if args.strict_verifier:
+            strict_value: bool | None = True
+        elif capabilities.declared and capabilities.supports_strict_verifier:
+            # Preserve the historical CLI default (weak verifier) for capable plugins.
+            strict_value = False
+        else:
+            strict_value = None
+        verifier = build_verifier(
             args.task,
             recipe=args.recipe,
-            strict_verifier=args.strict_verifier,
+            strict_verifier=strict_value,
         )
         evaluator = get_evaluator(args.task)
         summary, rollouts = evaluate_predictions(tasks, predictions, verifier, evaluator)
         if args.out_rollouts is not None:
             dump_rollouts(rollouts, args.out_rollouts)
         markdown = write_eval_report(summary, md_path=args.out_report, json_path=args.json_out)
-    except (FileNotFoundError, KeyError, RolloutValidationError, ValueError, TypeError) as exc:
+    except (FileNotFoundError, KeyError, RolloutValidationError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
 
@@ -327,6 +342,26 @@ def _cmd_compare(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_plugins() -> int:
+    rows = [
+        "| Task | Recipes | Strict verifier | Default recipe | Default strict | "
+        "Scenario aggregator |",
+        "|---|---|---|---:|---:|---|",
+    ]
+    for capabilities in list_plugin_capabilities():
+        if not capabilities.declared:
+            continue
+        rows.append(
+            f"| `{capabilities.name}` | {', '.join(capabilities.recipes)} | "
+            f"{capabilities.supports_strict_verifier} | "
+            f"{capabilities.default_recipe or '—'} | "
+            f"{capabilities.default_strict_verifier} | "
+            f"{'plugin-provided' if get_aggregator(capabilities.name) else 'generic'} |"
+        )
+    print("\n".join(rows))
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -349,6 +384,9 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.command == "compare":
         return _cmd_compare(args)
+
+    if args.command == "plugins":
+        return _cmd_plugins()
 
     raise NotImplementedError(
         f"Command '{args.command}' is scheduled in docs/ROADMAP.md and not implemented yet."
