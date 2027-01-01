@@ -35,6 +35,7 @@ def render_markdown_report(report: DiagnosticReport) -> str:
     gap = report.reward_success_gap
     drift = report.drift
     quality = report.data_quality
+    telemetry = report.training_telemetry
 
     lines: list[str] = [
         "# VeriRL Diagnostic Report",
@@ -106,8 +107,11 @@ def render_markdown_report(report: DiagnosticReport) -> str:
             f"{quality.reliable_group_count}; unusable groups: {quality.unusable_group_count}.",
             f"- Truncated records: {quality.truncated_records}; reused group_id values across "
             f"steps: {len(quality.cross_step_group_ids)}.",
-            "- Group key is `(step, group_id)`; GRPO advantages are recomputed from the "
-            "logged rewards and are not measured gradient contributions.",
+            f"- Group key is `(step, group_id)`; standard advantages use "
+            f"`(R_i - group_mean) / (population_std(ddof=0) + eps={report.config.eps:g})`, "
+            "with recorded auxiliary weights reflected in `total_reward`. The auxiliary-share "
+            "denominator is `sum(abs(A_i))` over all groups. These are recomputed scalar-reward "
+            "quantities, not measured gradient contributions.",
         ]
     )
     if quality.issues:
@@ -161,6 +165,62 @@ def render_markdown_report(report: DiagnosticReport) -> str:
             f"| {sm.step} | {group_cells} | {sm.mean_total_reward:.3f} | "
             f"{mean_task} | {eval_str} |"
         )
+
+    lines.extend(
+        [
+            "",
+            "## Training Telemetry Trends (observed fields only)",
+            "",
+            "KL, entropy, and clip fraction are per-record emissions or means; values are not "
+            "zero-filled when absent and are not interpreted as gradient contributions.",
+            "",
+            "| Step | KL mean (n/N) | Entropy mean (n/N) | Clip fraction (n/N) |",
+            "|---:|---:|---:|---:|",
+        ]
+    )
+
+    def telemetry_cell(value: float | None, count: int, total: int) -> str:
+        if value is None:
+            return f"N/A (0/{total})"
+        return f"{value:.4f} ({count}/{total})"
+
+    for telemetry_row in telemetry.per_step:
+        kl_cell = telemetry_cell(
+            telemetry_row.kl_mean, telemetry_row.kl_count, telemetry_row.record_count
+        )
+        entropy_cell = telemetry_cell(
+            telemetry_row.entropy_mean,
+            telemetry_row.entropy_count,
+            telemetry_row.record_count,
+        )
+        clip_cell = telemetry_cell(
+            telemetry_row.clip_frac, telemetry_row.clip_count, telemetry_row.record_count
+        )
+        lines.append(
+            f"| {telemetry_row.step} | "
+            f"{kl_cell} | {entropy_cell} | {clip_cell} |"
+        )
+    if all(trend.observed_points == 0 for trend in telemetry.trends):
+        lines.extend(
+            [
+                "",
+                "No KL, entropy, or clip_frac telemetry was observed; no zeros were imputed.",
+            ]
+        )
+    else:
+        lines.extend(["", "Endpoint trends (first to last step with an observed value):"])
+        for trend in telemetry.trends:
+            if not trend.available:
+                lines.append(
+                    f"- `{trend.metric}`: insufficient observations "
+                    f"({trend.observed_points} step(s) with data; delta N/A)."
+                )
+                continue
+            lines.append(
+                f"- `{trend.metric}`: {trend.start_value:.4f} (step {trend.start_step}) → "
+                f"{trend.end_value:.4f} (step {trend.end_step}), delta "
+                f"{trend.delta:+.4f}; observed on {trend.observed_points} step(s)."
+            )
 
     lines.extend(["", "## Action & Error Tag Drift", ""])
     lines.extend(

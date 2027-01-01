@@ -398,7 +398,7 @@ def test_cli_convert_requires_mapping_and_writes_conversion_report(
         ]
     ) == 0
     captured = capsys.readouterr()
-    assert "Converted 2/2" in captured.out
+    assert "Converted 2 records from 2 source rows" in captured.out
     payload = json.loads(report_path.read_text(encoding="utf-8"))
     assert payload["task_reward_key"] == "answer_score"
     assert payload["task_reward_key_source"] == "explicit"

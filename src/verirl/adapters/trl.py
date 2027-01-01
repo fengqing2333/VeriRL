@@ -518,6 +518,7 @@ def _convert_flat(
             logprob_mean=raw.get("logprob_mean"),
             entropy_mean=raw.get("entropy_mean"),
             kl_mean=raw.get("kl_mean"),
+            clip_frac=raw.get("clip_frac"),
             aux_weights=reward_info["aux_weights"],
             group_size=group_size,
             source_line=line_number,
@@ -583,6 +584,7 @@ def _convert_batched(
         "logprob_means",
         "entropy_means",
         "kl_means",
+        "clip_fracs",
     ):
         opt_val = raw.get(opt_name)
         if opt_val is None:
@@ -870,6 +872,7 @@ def _convert_batched(
                 logprob_mean=_pick_list_item(raw, "logprob_means", idx, default=None),
                 entropy_mean=_pick_list_item(raw, "entropy_means", idx, default=None),
                 kl_mean=_pick_list_item(raw, "kl_means", idx, default=None),
+                clip_frac=_pick_list_item(raw, "clip_fracs", idx, default=None),
                 aux_weights=weights,
                 group_size=group_size,
                 source_line=line_number,

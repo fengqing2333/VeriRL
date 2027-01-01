@@ -385,6 +385,11 @@ def _convert_one(
     )
     if path is not None and kl_mean is not None:
         source_fields["kl_mean"] = path
+    clip_frac, path = _resolve_optional(
+        raw, "clip_frac", cfg, line_number=line_number, default=None
+    )
+    if path is not None and clip_frac is not None:
+        source_fields["clip_frac"] = path
     metadata, metadata_path = _resolve_optional(
         raw, "metadata", cfg, line_number=line_number, default={}
     )
@@ -433,6 +438,7 @@ def _convert_one(
         "logprob_mean": logprob_mean,
         "entropy_mean": entropy_mean,
         "kl_mean": kl_mean,
+        "clip_frac": clip_frac,
         "aux_weights": weights,
         "group_size": group_size_value,
         "source_line": line_number,

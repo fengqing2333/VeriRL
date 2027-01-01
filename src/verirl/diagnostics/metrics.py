@@ -258,6 +258,53 @@ class ActionLengthDrift:
 
 
 @dataclass(frozen=True, slots=True)
+class MetricTrend:
+    """Observed trajectory for one optional training telemetry field."""
+
+    metric: str
+    available: bool
+    start_step: int | None
+    end_step: int | None
+    start_value: float | None
+    end_value: float | None
+    delta: float | None
+    min_value: float | None
+    max_value: float | None
+    observed_points: int
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass(frozen=True, slots=True)
+class StepTelemetry:
+    """Per-step KL/entropy/clip means over records where each field was observed."""
+
+    step: int
+    record_count: int
+    kl_count: int
+    kl_mean: float | None
+    entropy_count: int
+    entropy_mean: float | None
+    clip_count: int
+    clip_frac: float | None
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass(frozen=True, slots=True)
+class TrainingTelemetrySummary:
+    """Telemetry trends without zero-filling unobserved fields."""
+
+    per_step: list[StepTelemetry]
+    trends: list[MetricTrend]
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass(frozen=True, slots=True)
 class HackingCase:
     """Single suspicious rollout sample surfaced in the Hacking Casebook."""
 
@@ -311,6 +358,7 @@ class DiagnosticReport:
     scaled_01x_aux_advantage_ratio: float | None
     reward_success_gap: RewardSuccessGap
     drift: ActionLengthDrift
+    training_telemetry: TrainingTelemetrySummary
     step_metrics: list[StepMetrics]
     hacking_casebook: list[HackingCase]
     data_quality: DataQualitySummary
@@ -330,6 +378,7 @@ class DiagnosticReport:
             "scaled_01x_aux_advantage_ratio": self.scaled_01x_aux_advantage_ratio,
             "reward_success_gap": self.reward_success_gap.to_dict(),
             "drift": self.drift.to_dict(),
+            "training_telemetry": self.training_telemetry.to_dict(),
             "step_metrics": [sm.to_dict() for sm in self.step_metrics],
             "hacking_casebook": [case.to_dict() for case in self.hacking_casebook],
             "data_quality": self.data_quality.to_dict(),
@@ -916,6 +965,77 @@ def _build_warnings(
     return warnings
 
 
+def _observed_mean(values: Sequence[float | None]) -> tuple[float | None, int]:
+    observed = [float(value) for value in values if value is not None]
+    return (float(np.mean(observed)) if observed else None), len(observed)
+
+
+def _telemetry_trend(
+    metric: str,
+    observations: Sequence[tuple[int, float | None]],
+) -> MetricTrend:
+    observed = [(step, float(value)) for step, value in observations if value is not None]
+    if not observed:
+        return MetricTrend(
+            metric=metric,
+            available=False,
+            start_step=None,
+            end_step=None,
+            start_value=None,
+            end_value=None,
+            delta=None,
+            min_value=None,
+            max_value=None,
+            observed_points=0,
+        )
+    values = [value for _, value in observed]
+    available = len(observed) >= 2
+    return MetricTrend(
+        metric=metric,
+        available=available,
+        start_step=observed[0][0],
+        end_step=observed[-1][0],
+        start_value=observed[0][1],
+        end_value=observed[-1][1],
+        delta=(observed[-1][1] - observed[0][1]) if available else None,
+        min_value=min(values),
+        max_value=max(values),
+        observed_points=len(observed),
+    )
+
+
+def _compute_training_telemetry(
+    step_metrics_inputs: Sequence[tuple[int, Sequence[RolloutRecord]]],
+) -> TrainingTelemetrySummary:
+    per_step: list[StepTelemetry] = []
+    for step, records in step_metrics_inputs:
+        kl_mean, kl_count = _observed_mean([record.kl_mean for record in records])
+        entropy_mean, entropy_count = _observed_mean(
+            [record.entropy_mean for record in records]
+        )
+        clip_frac, clip_count = _observed_mean([record.clip_frac for record in records])
+        per_step.append(
+            StepTelemetry(
+                step=step,
+                record_count=len(records),
+                kl_count=kl_count,
+                kl_mean=kl_mean,
+                entropy_count=entropy_count,
+                entropy_mean=entropy_mean,
+                clip_count=clip_count,
+                clip_frac=clip_frac,
+            )
+        )
+    trends = [
+        _telemetry_trend("kl_mean", [(row.step, row.kl_mean) for row in per_step]),
+        _telemetry_trend(
+            "entropy_mean", [(row.step, row.entropy_mean) for row in per_step]
+        ),
+        _telemetry_trend("clip_frac", [(row.step, row.clip_frac) for row in per_step]),
+    ]
+    return TrainingTelemetrySummary(per_step=per_step, trends=trends)
+
+
 def analyze_rollouts(
     records: Sequence[RolloutRecord],
     config: DiagnosticConfig | None = None,
@@ -1182,6 +1302,9 @@ def analyze_rollouts(
 
     gap = _compute_reward_success_gap(step_metrics, len(records), cfg)
     drift = _compute_drift(step_metrics, cfg)
+    telemetry = _compute_training_telemetry(
+        [(step, by_step[step]) for step in sorted(by_step)]
+    )
     candidates.sort(
         key=lambda c: (
             -c.suspicion_score,
@@ -1216,6 +1339,7 @@ def analyze_rollouts(
         scaled_01x_aux_advantage_ratio=global_scaled_ratio,
         reward_success_gap=gap,
         drift=drift,
+        training_telemetry=telemetry,
         step_metrics=step_metrics,
         hacking_casebook=casebook,
         data_quality=quality,

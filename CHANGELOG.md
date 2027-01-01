@@ -2,6 +2,34 @@
 
 All notable changes to `VeriRL` will be documented in this file.
 
+## [4.5.0] - 2027-01-01
+
+### Added
+- **Rollout conversion and diagnostic availability layer (`src/verirl/adapters/`, `src/verirl/diagnostics/`, `src/verirl/schema.py`)**:
+  - TRL flat/batched/callback and generic/CLI conversions now report source lines, field paths, task-key mapping, warnings, and skipped counts (`--conversion-report`, `--skip-invalid`).
+  - Records persist declared `group_size`, source provenance, truncation, component weights, and optional `clip_frac`. `task_reward=None` explicitly represents total-only evidence.
+  - Diagnostics assess duplicate keys, task-label availability, inferred/conflicting group IDs, mixed-prompt groups, incomplete declared groups, cross-step group-ID reuse, truncation, and evaluation-label coverage. Unsupported group/hacking metrics are `None`/unavailable with source-addressable reasons.
+  - Added observed-only KL/entropy/clip-fraction per-step telemetry and endpoint trends; missing fields are never zero-filled. Added optional torch-free `diagnose_gradients()` for explicit gradient L2 norms and pairwise cosines, including zero-norm boundaries.
+- **Capability-aware verifier plugins and plugin-owned aggregation (`src/verirl/verifiers/`)**:
+  - Built-in `tool_use_v4` is registered on normal import. Plugins declare supported recipes and strict-verifier support; CLI/API reject unsupported combinations without swallowing `TypeError`.
+  - Unified CLI/API evaluation invokes plugin aggregation (`compute_v4_metrics` for V4) and reports per-item strict correctness separately from the 60-scenario four-cell score and denominator. Regression reproduces the frozen V4 dev reference (`339/360=94.17%` per-item; `40/60=66.67%` scenario mean; family-weighted `66.67%`).
+- **Paired policy degradation analysis (`src/verirl/policy_compare.py`, `verirl compare --analysis policy`)**:
+  - Explicit field mapping, pre-scored boolean/score inputs, and bare-prediction scoring through `--tasks` + a registered evaluator.
+  - Key-based alignment by `(dataset, seed, item_id[, candidate_id])`; rejects silent missing/duplicate pairing, validates task-version/reference identity, and supports explicit partial comparison with coverage and exclusions.
+  - Reports accuracy deltas in percentage points, 2×2 transitions, action-transition matrix, old error labels plus new explanation fields, grouped and per-start degradation, worst group/seed, source-addressable samples, and deterministic hierarchical start/scenario cluster bootstrap intervals. Variants share a scenario cluster; single-start reports do not claim cross-seed stability.
+  - Real frozen V4 regression evidence: BFCL simple 150 items × 5 seeds under the fixed VeriRL XML adapter (not an official leaderboard score) `221→87`, gains `17`, losses `151` (`clarify 132`, `malformed 18`, `refuse 1`); synthetic `avail_missing` 120 × 5, gains `14`, losses `77` (`67` target-function-name-correct premature calls, `10` refusals; call timing incorrect on all 77, function name correct on all 67 call losses).
+- **V4.5 distributable examples, docs, and independent audit tooling**:
+  - Bundled synthetic examples for `convert → diagnose` and `eval → compare`; task-agnostic math/QA pair tests; field/metric/troubleshooting/migration guide; acceptance report.
+  - `scripts/audit_v45_independent.py` uses only the Python standard library and no `verirl`/`torch` imports to recompute group advantage counts/shares, telemetry means/trends, and policy transitions/group counts from raw records.
+
+### Fixed
+- Unknown TRL reward components no longer default `task_reward` to `0` (which mislabeled a correct 1/1 group as all-wrong); explicit misspelled keys no longer silently fall back.
+- `tool_use_v4` no longer fails in a clean CLI process due to missing default registration or an unconditional `strict_verifier` argument.
+- V4 evaluation reports now include the four-cell metric rather than only generic all-defined-prompts group success.
+
+### Tests
+- Added fail-first regression suites for ingestion availability, plugin capabilities/clean subprocesses, policy symmetry/order/partial/multi-start intervals, and telemetry/gradient boundaries. Historical V4 artifacts and research protocols were not modified or retrained.
+
 ## [4.0.0] - 2027-01-01
 
 ### Added

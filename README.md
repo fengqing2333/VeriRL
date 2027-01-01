@@ -1,10 +1,20 @@
 # VeriRL
 
-**Current release** `v4.0.0` · [v4.0 Research Report](docs/EXPERIMENTS_V4.md) · [v4.3 Pre-Registered Protocol](docs/V4_PROTOCOL.md) · [v4 Proposal (中文)](docs/ROADMAP_V4.md) · [v3.0 Report](docs/EXPERIMENTS_V3.md) · [v3.2 Protocol](docs/V3_PROTOCOL.md) · [v2.1 Report](docs/EXPERIMENTS_V2_1.md) · [v2.0 Report](docs/EXPERIMENTS_V2.md) · [v1.0 Report](docs/EXPERIMENTS.md)
+**Current release** `v4.5.0` · [V4.5 Guide](docs/V4_5_GUIDE.md) · [V4.5 Acceptance](docs/V4_5_ACCEPTANCE.md) · [v4.0 Research Report](docs/EXPERIMENTS_V4.md) · [v4.3 Pre-Registered Protocol](docs/V4_PROTOCOL.md) · [v4 Proposal (中文)](docs/ROADMAP_V4.md) · [v3.0 Report](docs/EXPERIMENTS_V3.md) · [v3.2 Protocol](docs/V3_PROTOCOL.md) · [v2.1 Report](docs/EXPERIMENTS_V2_1.md) · [v2.0 Report](docs/EXPERIMENTS_V2.md) · [v1.0 Report](docs/EXPERIMENTS.md)
 
 **Framework-agnostic RLVR Reward Hacking Diagnostics, Pluggable Verifier/Evaluator Auditing, and Transparent Single-GPU PyTorch Post-Training.**
 
 **VeriRL** is a lightweight, white-box toolkit for **Reinforcement Learning with Verifiable Rewards (RLVR)** — designed to run diagnostics and verifier audits on **pure CPU** (zero GPU/PyTorch required) and full **SFT / Online DPO / GRPO / Dr.GRPO / Correctness-Aware GRPO** post-training on a single consumer **12 GB GPU (RTX 4070)**.
+
+## What's New in V4.5.0
+
+- **Fail-safe external log ingestion**: unknown primary reward fields are rejected with executable mapping hints; total-only rewards are explicit and never interpreted as task correctness. Source lines, field paths, warnings, skipped counts, declared group sizes, and truncation markers are retained.
+- **Honest availability semantics**: duplicate keys, inferred/conflicting group IDs, mixed-prompt groups, incomplete declared groups, and missing independent evaluation labels suppress unsupported group or reward-hacking claims instead of filling zeros.
+- **Capability-aware plugins and unified evaluation**: `tool_use_v4` is registered by default; unsupported recipe/strict combinations are rejected. Plugin-owned V4 aggregation reports both per-item strict correctness and per-scenario four-cell scores with explicit denominators.
+- **Paired policy degradation analysis**: `verirl compare --analysis policy` aligns by dataset/seed/item (and optional candidate ID), maps custom fields, validates task version and reference identity, reports transitions and grouped degradation, and provides traceable samples plus descriptive multi-start cluster intervals.
+- **Training mechanism visibility**: diagnostics expose KL/entropy/clip-fraction observations without zero-filling missing fields, and an optional torch-free gradient API computes norms and pairwise cosines from explicit vectors, including zero-norm boundaries.
+
+See the [V4.5 Guide](docs/V4_5_GUIDE.md) for fields, metric definitions, two measured end-to-end examples, troubleshooting, and migration notes.
 
 ---
 
@@ -37,6 +47,27 @@ uv sync --dev --extra train
 ## Quickstart
 
 All bundled datasets under `examples/` are explicitly tagged `metadata.synthetic = true` for offline CLI demonstrations and do not represent GPU training runs.
+
+### 0. Two V4.5 Workflows (CPU, bundled synthetic examples)
+
+```bash
+# A. convert -> diagnose: explicit reward mapping + telemetry without zero-filling
+uv run verirl convert examples/v45_trl_batch_synthetic.jsonl \
+  --adapter trl --task-reward-key answer_score --num-generations 2 \
+  --out runs/v45_demo/rollouts.jsonl --conversion-report runs/v45_demo/conversion.json
+uv run verirl diagnose runs/v45_demo/rollouts.jsonl \
+  --out runs/v45_demo/diagnostic.md --json runs/v45_demo/diagnostic.json
+
+# B. eval -> item-aligned policy comparison on a small synthetic V4 task set
+uv run verirl eval examples/v45_v4_small_baseline_preds.jsonl \
+  --tasks examples/v45_v4_small_tasks.jsonl --task tool_use_v4 --recipe R1 \
+  --json runs/v45_demo/baseline_eval.json
+uv run verirl compare examples/v45_v4_small_baseline_preds.jsonl \
+  examples/v45_v4_small_candidate_preds.jsonl --analysis policy \
+  --tasks examples/v45_v4_small_tasks.jsonl --task tool_use_v4 \
+  --dataset v45_v4_small_synthetic --bootstrap 1000 \
+  --out runs/v45_demo/policy.md --json runs/v45_demo/policy.json
+```
 
 ### 1. Diagnose Rollout Logs (`verirl diagnose`)
 
@@ -75,6 +106,9 @@ uv run verirl diagnose sql_rollouts.jsonl --out sql_diag.md
 ```bash
 uv run verirl convert trl_raw.jsonl --adapter trl --out rollouts.jsonl
 uv run verirl convert custom.jsonl --adapter generic --mapping mapping.yaml --out rollouts.jsonl
+
+# Ambiguous component names must be mapped explicitly; a typo never silently falls back.
+uv run verirl convert trl_raw.jsonl --adapter trl --task-reward-key answer_score --out rollouts.jsonl
 ```
 
 ### 4. Single-GPU White-Box Training & Multi-Run Comparison (`verirl train` / `verirl compare`)
@@ -87,6 +121,10 @@ uv run verirl train --config configs/grpo_1.5b_4070.yaml
 
 # Compare runs on paired In-Domain / OOD metrics and rollout diagnostics
 uv run verirl compare runs/exp_a runs/exp_b --names "Standard GRPO" "Correctness-Aware GRPO" --out compare.md
+
+# Compare two per-item prediction sets by explicit keys (not file order)
+uv run verirl compare baseline_preds.jsonl candidate_preds.jsonl --analysis policy \
+  --tasks tasks.jsonl --task tool_use_v4 --dataset my_task --out policy.md --json policy.json
 ```
 
 ---
@@ -213,10 +251,12 @@ VeriRL/
 │   ├── algorithms/               # White-box SFT, Online DPO, GRPO/Dr.GRPO, KL, Advantages
 │   ├── data/                     # Deterministic EN/ZH tri-state Tool-Use data generator
 │   ├── diagnostics/              # Reward hacking metrics & Markdown/JSON report engine
+│   ├── diagnostics/gradients.py  # Optional torch-free norm/cosine diagnostics for explicit gradients
 │   ├── rollout/                  # Exact left-pad logprobs & single-GPU group sampler
 │   ├── verifiers/                # Base protocol, evaluation, tool_use & text_to_sql plugins
 │   ├── cli.py                    # CLI: diagnose / convert / eval / train / compare
 │   ├── compare.py                # Multi-run paired comparison & win/tie/loss reporting
+│   ├── policy_compare.py         # Item-aligned policy degradation, transitions & cluster intervals
 │   ├── schema.py                 # Strict RolloutRecord JSONL protocol
 │   └── train_runner.py           # YAML-driven single-GPU training runner
 └── tests/                        # CPU-safe unit & integration suite (torch-optional guards)

@@ -343,7 +343,8 @@ def _cmd_convert(args: argparse.Namespace) -> int:
         )
     mapping_label = report.task_reward_key or "total-only/unavailable"
     print(
-        f"Converted {len(result.records)}/{report.source_records} rollout records to {args.out} "
+        f"Converted {len(result.records)} records from {report.source_records} source rows to "
+        f"{args.out} "
         f"(skipped={report.skipped_records}, task_reward_mapping={mapping_label}, "
         f"mapping_source={report.task_reward_key_source})."
     )
