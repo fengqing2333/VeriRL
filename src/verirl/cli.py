@@ -6,11 +6,12 @@ import argparse
 import json
 import sys
 from collections.abc import Sequence
+from pathlib import Path
 
 import yaml
 
 from verirl import __version__
-from verirl.adapters import convert_generic_jsonl, convert_trl_jsonl
+from verirl.adapters import convert_generic_jsonl_with_report, convert_trl_jsonl_with_report
 from verirl.compare import compare_runs, write_compare_report
 from verirl.diagnostics import DiagnosticConfig, analyze_rollouts, write_report
 from verirl.schema import RolloutValidationError, dump_rollouts, load_rollouts
@@ -85,14 +86,28 @@ def build_parser() -> argparse.ArgumentParser:
     )
     conv_parser.add_argument(
         "--task-reward-key",
-        default="task",
-        help="Reward dictionary key representing task correctness for the trl adapter.",
+        default=None,
+        help=(
+            "Explicit reward dictionary key representing task correctness for the trl adapter. "
+            "If omitted, only unambiguous legacy aliases (task/task_reward/correctness/accuracy) "
+            "are auto-detected; otherwise conversion fails with a mapping hint."
+        ),
     )
     conv_parser.add_argument(
         "--num-generations",
         type=int,
         default=None,
         help="Optional group size (completions per prompt) for the trl adapter.",
+    )
+    conv_parser.add_argument(
+        "--skip-invalid",
+        action="store_true",
+        help="Skip malformed source rows, report them with line numbers, and continue.",
+    )
+    conv_parser.add_argument(
+        "--conversion-report",
+        default=None,
+        help="Optional JSON path for mapping, warnings, skipped count, and field paths.",
     )
 
     eval_parser = subparsers.add_parser(
@@ -191,17 +206,19 @@ def _cmd_diagnose(args: argparse.Namespace) -> int:
 def _cmd_convert(args: argparse.Namespace) -> int:
     try:
         if args.adapter == "trl":
-            records = convert_trl_jsonl(
+            result = convert_trl_jsonl_with_report(
                 args.input,
                 args.out,
                 task_reward_key=args.task_reward_key,
                 num_generations=args.num_generations,
+                skip_invalid=args.skip_invalid,
             )
         else:
-            records = convert_generic_jsonl(
+            result = convert_generic_jsonl_with_report(
                 args.input,
                 args.out,
                 mapping=args.mapping,
+                skip_invalid=args.skip_invalid,
             )
     except (
         FileNotFoundError,
@@ -213,7 +230,25 @@ def _cmd_convert(args: argparse.Namespace) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return 1
 
-    print(f"Converted {len(records)} rollout records to {args.out}")
+    report = result.report
+    if args.conversion_report is not None:
+        target = Path(args.conversion_report)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(
+            json.dumps(report.to_dict(), ensure_ascii=False, indent=2),
+            encoding="utf-8",
+            newline="\n",
+        )
+    mapping_label = report.task_reward_key or "total-only/unavailable"
+    print(
+        f"Converted {len(result.records)}/{report.source_records} rollout records to {args.out} "
+        f"(skipped={report.skipped_records}, task_reward_mapping={mapping_label}, "
+        f"mapping_source={report.task_reward_key_source})."
+    )
+    for warning in report.warnings:
+        location = f"line {warning.line_number}" if warning.line_number is not None else "input"
+        field = f" [{warning.field_path}]" if warning.field_path else ""
+        print(f"warning [{warning.code}] {location}{field}: {warning.message}", file=sys.stderr)
     return 0
 
 

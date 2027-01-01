@@ -88,6 +88,21 @@ def _require_optional_bool(value: Any, name: str) -> bool | None:
     return value
 
 
+def _require_bool(value: Any, name: str) -> bool:
+    if not isinstance(value, bool):
+        raise RolloutValidationError(
+            f"Field '{name}' must be a bool, got {type(value).__name__}."
+        )
+    return value
+
+
+def _require_optional_positive_int(value: Any, name: str) -> int | None:
+    if value is None:
+        return None
+    result = _require_int(value, name, min_value=1)
+    return result
+
+
 def _validate_aux_rewards(value: Any) -> dict[str, float]:
     if not isinstance(value, Mapping):
         raise RolloutValidationError(
@@ -135,6 +150,25 @@ def _validate_metadata(value: Any) -> dict[str, Any]:
     return cleaned
 
 
+def _validate_source_fields(value: Any) -> dict[str, str]:
+    if not isinstance(value, Mapping):
+        raise RolloutValidationError(
+            f"Field 'source_fields' must be a mapping, got {type(value).__name__}."
+        )
+    cleaned: dict[str, str] = {}
+    for k, v in value.items():
+        if not isinstance(k, str) or not k.strip():
+            raise RolloutValidationError(
+                f"Field 'source_fields' keys must be non-empty strings, got {k!r}."
+            )
+        if not isinstance(v, str):
+            raise RolloutValidationError(
+                f"Field 'source_fields.{k}' must be a str, got {type(v).__name__}."
+            )
+        cleaned[k] = v
+    return cleaned
+
+
 @dataclass(frozen=True, slots=True)
 class RolloutRecord:
     """Immutable, strictly validated rollout record shared across diagnostics and training."""
@@ -146,7 +180,7 @@ class RolloutRecord:
     prompt: str
     completion: str
     completion_tokens: int
-    task_reward: float
+    task_reward: float | None
     aux_rewards: dict[str, float]
     total_reward: float
     action_type: str
@@ -155,16 +189,19 @@ class RolloutRecord:
     logprob_mean: float | None = None
     entropy_mean: float | None = None
     kl_mean: float | None = None
+    aux_weights: dict[str, float] | None = None
+    group_size: int | None = None
+    source_line: int | None = None
+    source_fields: dict[str, str] = field(default_factory=dict)
+    truncated: bool = False
     metadata: dict[str, Any] = field(default_factory=dict)
 
     reward_tol: InitVar[float] = DEFAULT_REWARD_TOL
-    aux_weights: InitVar[Mapping[str, float] | None] = None
     strict_total_reward: InitVar[bool] = True
 
     def __post_init__(
         self,
         reward_tol: float,
-        aux_weights: Mapping[str, float] | None,
         strict_total_reward: bool,
     ) -> None:
         step = _require_int(self.step, "step", min_value=0)
@@ -176,7 +213,7 @@ class RolloutRecord:
         completion_tokens = _require_int(
             self.completion_tokens, "completion_tokens", min_value=0
         )
-        task_reward = _require_finite_float(self.task_reward, "task_reward")
+        task_reward = _require_optional_finite_float(self.task_reward, "task_reward")
         aux_rewards = _validate_aux_rewards(self.aux_rewards)
         total_reward = _require_finite_float(self.total_reward, "total_reward")
         action_type = _require_str(self.action_type, "action_type", non_empty=True)
@@ -185,6 +222,11 @@ class RolloutRecord:
         logprob_mean = _require_optional_finite_float(self.logprob_mean, "logprob_mean")
         entropy_mean = _require_optional_finite_float(self.entropy_mean, "entropy_mean")
         kl_mean = _require_optional_finite_float(self.kl_mean, "kl_mean")
+        weights = _validate_aux_weights(self.aux_weights)
+        group_size = _require_optional_positive_int(self.group_size, "group_size")
+        source_line = _require_optional_positive_int(self.source_line, "source_line")
+        source_fields = _validate_source_fields(self.source_fields)
+        truncated = _require_bool(self.truncated, "truncated")
         metadata = _validate_metadata(self.metadata)
 
         tol = _require_finite_float(reward_tol, "reward_tol")
@@ -195,15 +237,12 @@ class RolloutRecord:
                 "Parameter 'strict_total_reward' must be a bool, "
                 f"got {type(strict_total_reward).__name__}."
             )
-        weights = _validate_aux_weights(aux_weights)
-
-        if strict_total_reward:
+        if strict_total_reward and not (task_reward is None and not aux_rewards):
             if weights is not None:
-                expected = task_reward + sum(
-                    v * weights.get(k, 1.0) for k, v in aux_rewards.items()
-                )
+                weighted_aux = sum(v * weights.get(k, 1.0) for k, v in aux_rewards.items())
             else:
-                expected = task_reward + sum(aux_rewards.values())
+                weighted_aux = sum(aux_rewards.values())
+            expected = (0.0 if task_reward is None else task_reward) + weighted_aux
             if abs(total_reward - expected) > tol:
                 raise RolloutValidationError(
                     f"Inconsistent 'total_reward': got {total_reward}, "
@@ -226,6 +265,11 @@ class RolloutRecord:
         object.__setattr__(self, "logprob_mean", logprob_mean)
         object.__setattr__(self, "entropy_mean", entropy_mean)
         object.__setattr__(self, "kl_mean", kl_mean)
+        object.__setattr__(self, "aux_weights", weights)
+        object.__setattr__(self, "group_size", group_size)
+        object.__setattr__(self, "source_line", source_line)
+        object.__setattr__(self, "source_fields", source_fields)
+        object.__setattr__(self, "truncated", truncated)
         object.__setattr__(self, "metadata", metadata)
 
     @property
@@ -235,8 +279,12 @@ class RolloutRecord:
 
     @property
     def aux_reward_total(self) -> float:
-        """Sum of all auxiliary reward components."""
-        return float(sum(self.aux_rewards.values()))
+        """Sum of auxiliary reward contributions, including declared component weights."""
+        if self.aux_weights is None:
+            return float(sum(self.aux_rewards.values()))
+        return float(
+            sum(value * self.aux_weights.get(name, 1.0) for name, value in self.aux_rewards.items())
+        )
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize record into a JSON-compatible dictionary."""
@@ -257,6 +305,11 @@ class RolloutRecord:
             "logprob_mean": self.logprob_mean,
             "entropy_mean": self.entropy_mean,
             "kl_mean": self.kl_mean,
+            "aux_weights": None if self.aux_weights is None else dict(self.aux_weights),
+            "group_size": self.group_size,
+            "source_line": self.source_line,
+            "source_fields": dict(self.source_fields),
+            "truncated": self.truncated,
             "metadata": dict(self.metadata),
         }
 
@@ -302,9 +355,15 @@ class RolloutRecord:
                 logprob_mean=data.get("logprob_mean"),
                 entropy_mean=data.get("entropy_mean"),
                 kl_mean=data.get("kl_mean"),
+                aux_weights=(
+                    aux_weights if aux_weights is not None else data.get("aux_weights")
+                ),
+                group_size=data.get("group_size"),
+                source_line=data.get("source_line"),
+                source_fields={} if data.get("source_fields") is None else data["source_fields"],
+                truncated=False if data.get("truncated") is None else data["truncated"],
                 metadata={} if data.get("metadata") is None else data["metadata"],
                 reward_tol=reward_tol,
-                aux_weights=aux_weights,
                 strict_total_reward=strict_total_reward,
             )
         except RolloutValidationError as exc:
