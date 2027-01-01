@@ -63,9 +63,12 @@ measurements, not synthetic framework output.
 ## 3. Configuration matrix
 
 The shared base is the 5-step, 20-group calibration run with auxiliary weight
-`0.25`, `scale_rewards="group"`, and `logging_steps=1`. B, C, and D are compared
-against that base. A is a separate expanded run; it has the same base settings
-but 25 steps and 100 training questions.
+`0.25`, `scale_rewards="group"`, and `logging_steps=1`. B and C differ from that
+base only in the listed weight/normalization setting. D sets
+`logging_steps=2` and extends the run from 5 to 10 optimizer steps so that five
+logging events occur; its task and reward settings otherwise match the base. A
+is a separate expanded run with the same base settings but 25 steps and 100
+training questions.
 
 | ID | Model | Steps | Aux weight | `scale_rewards` | `logging_steps` | Complete groups | Unique questions | Purpose |
 |---|---|---:|---:|---|---:|---:|---:|---|
@@ -80,7 +83,7 @@ but 25 steps and 100 training questions.
 
 All configurations use `gradient_accumulation_steps=1`,
 `steps_per_generation=1`, and `num_iterations=1`; these settings are recorded
-in each producer manifest. D changes only `logging_steps`.
+in each producer manifest.
 
 The producer manifest records model revision, environment, task hash, native
 file hashes, export hash, sidecar hash and count, exact configuration, training
