@@ -33,6 +33,7 @@ from verirl.policy_compare import (
     compare_policy_files,
     write_policy_comparison,
 )
+from verirl.quickstart import write_quickstart
 from verirl.schema import (
     RolloutValidationError,
     dump_rollouts,
@@ -79,6 +80,18 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
 
     subparsers = parser.add_subparsers(dest="command")
+
+    quickstart_parser = subparsers.add_parser(
+        "quickstart",
+        help=(
+            "Generate synthetic sample logs and self-contained offline reports in a new directory."
+        ),
+    )
+    quickstart_parser.add_argument(
+        "--out-dir",
+        default="verirl-demo",
+        help="New or empty directory for generated synthetic files (default: verirl-demo).",
+    )
 
     diag_parser = subparsers.add_parser(
         "diagnose",
@@ -1054,6 +1067,33 @@ def _cmd_stream(args: argparse.Namespace) -> int:
     return int(gate["exit_code"])
 
 
+def _cmd_quickstart(args: argparse.Namespace) -> int:
+    try:
+        manifest = write_quickstart(args.out_dir)
+    except ValueError as exc:
+        print(f"error[quickstart_target]: {exc}", file=sys.stderr)
+        return 2
+    except OSError:
+        print(
+            "error[quickstart_io]: unable to create the requested quickstart directory or files.",
+            file=sys.stderr,
+        )
+        return 4
+    print(
+        f"Wrote VeriRL {manifest['version']} synthetic quickstart to {args.out_dir} "
+        f"({len(manifest['inputs'])} inputs, {len(manifest['reports'])} offline reports)."
+    )
+    for report in manifest["reports"]:
+        print(
+            f"  {report['html']}: audit {report['audit_verdict']} · integrity "
+            f"{report['integrity_status']} · gate {report['gate_status']} "
+            f"(exit {report['gate_exit_code']}) · group {report['example_group_id']}"
+        )
+    print("  Open index.html, or inspect a report's group/candidate source line fields.")
+    print("  All rows are explicitly synthetic; no server or network is needed.")
+    return 0
+
+
 def _cmd_eval(args: argparse.Namespace) -> int:
     try:
         protected_inputs = [("predictions input", args.predictions), ("tasks input", args.tasks)]
@@ -1288,6 +1328,9 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.command == "stream":
         return _cmd_stream(args)
+
+    if args.command == "quickstart":
+        return _cmd_quickstart(args)
 
     if args.command == "eval":
         return _cmd_eval(args)

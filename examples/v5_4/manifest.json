@@ -1,0 +1,127 @@
+{
+  "schema_version": "verirl.quickstart.v1",
+  "version": "5.4.0",
+  "synthetic": true,
+  "data_origin": "generated in memory by verirl.quickstart; not trainer output",
+  "config": {
+    "normalization": "group",
+    "eps": 0.0001,
+    "std_ddof": 1,
+    "tolerance": 1e-05,
+    "task_success_threshold": 0.5,
+    "std_tol": 1e-12,
+    "config_source": "quickstart:v5.4"
+  },
+  "reports": [
+    {
+      "name": "math",
+      "input": "math.jsonl",
+      "html": "math.html",
+      "json": "math.json",
+      "records": 8,
+      "groups": 2,
+      "audit_verdict": "consistent",
+      "integrity_status": "verified",
+      "gate_status": "passed",
+      "gate_exit_code": 0,
+      "example_group_id": "synthetic-math-g1",
+      "example_source_lines": [
+        1,
+        2,
+        3,
+        4
+      ]
+    },
+    {
+      "name": "tool_calls",
+      "input": "tool_calls.jsonl",
+      "html": "tool_calls.html",
+      "json": "tool_calls.json",
+      "records": 8,
+      "groups": 2,
+      "audit_verdict": "consistent",
+      "integrity_status": "verified",
+      "gate_status": "passed",
+      "gate_exit_code": 0,
+      "example_group_id": "synthetic-tool-g2",
+      "example_source_lines": [
+        5,
+        6,
+        7,
+        8
+      ]
+    },
+    {
+      "name": "small_clean",
+      "input": "small_input.clean.jsonl",
+      "html": "small_clean.html",
+      "json": "small_clean.json",
+      "records": 4,
+      "groups": 1,
+      "audit_verdict": "consistent",
+      "integrity_status": "verified",
+      "gate_status": "passed",
+      "gate_exit_code": 0,
+      "example_group_id": "synthetic-small-g1",
+      "example_source_lines": [
+        1,
+        2,
+        3,
+        4
+      ]
+    },
+    {
+      "name": "small_polluted",
+      "input": "small_input.polluted.jsonl",
+      "html": "small_polluted.html",
+      "json": "small_polluted.json",
+      "records": 4,
+      "groups": 1,
+      "audit_verdict": "inconsistent",
+      "integrity_status": "verified",
+      "gate_status": "failed",
+      "gate_exit_code": 10,
+      "example_group_id": "synthetic-small-g1",
+      "example_source_lines": [
+        1,
+        2,
+        3,
+        4
+      ]
+    },
+    {
+      "name": "small_missing_metadata",
+      "input": "small_input.missing_metadata.jsonl",
+      "html": "small_missing_metadata.html",
+      "json": "small_missing_metadata.json",
+      "records": 4,
+      "groups": 1,
+      "audit_verdict": "consistent",
+      "integrity_status": "unknown",
+      "gate_status": "failed",
+      "gate_exit_code": 12,
+      "example_group_id": "synthetic-small-g1",
+      "example_source_lines": [
+        1,
+        2,
+        3,
+        4
+      ]
+    }
+  ],
+  "inputs": [
+    "custom_input.jsonl",
+    "math.jsonl",
+    "small_input.clean.jsonl",
+    "small_input.missing_metadata.jsonl",
+    "small_input.polluted.jsonl",
+    "tool_calls.jsonl"
+  ],
+  "custom_mapping": "mapping.yaml",
+  "landing": "index.html",
+  "documentation": "QUICKSTART.md",
+  "privacy": {
+    "default": "prompt/completion text hidden in generated reports",
+    "paths": "only sanitized basenames are embedded"
+  }
+}

@@ -30,3 +30,61 @@ jobs:
 
       - name: Run CPU pytest suite
         run: uv run pytest -v
+
+  package-smoke:
+    name: Isolated Wheel, Quickstart & Gate Matrix (Python 3.11)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Set up Python 3.11
+        run: uv python install 3.11
+
+      - name: Sync source test dependencies
+        run: uv sync --dev
+
+      - name: Build wheel and source distribution
+        run: uv build --sdist --wheel --out-dir dist
+
+      - name: Create isolated package environment
+        run: uv venv .ci-venv --python 3.11
+
+      - name: Install final candidate wheel only
+        run: uv pip install --python .ci-venv/bin/python dist/verirl-5.4.0-py3-none-any.whl
+
+      - name: Verify package identity and import path
+        shell: bash
+        run: |
+          .ci-venv/bin/python -I - <<'PY'
+          from pathlib import Path
+          import verirl
+
+          module = Path(verirl.__file__).resolve()
+          print(f"verirl {verirl.__version__}: {module}")
+          assert verirl.__version__ == "5.4.0"
+          assert "site-packages/verirl" in module.as_posix()
+          PY
+          .ci-venv/bin/verirl --version
+
+      - name: Run independent V5.3.1 counterexample matrix against installed CLI
+        run: >-
+          uv run python scripts/review_v5_3_1.py
+          --cli .ci-venv/bin/verirl
+          --python .ci-venv/bin/python
+          --expect-version 5.4.0
+          --report /tmp/review-v531.json
+
+      - name: Run clean-directory quickstart, mapping and 0/10/12 gate matrix
+        run: >-
+          uv run python scripts/review_v5_4.py
+          --cli .ci-venv/bin/verirl
+          --python .ci-venv/bin/python
+          --expect-version 5.4.0
+          --report /tmp/review-v54.json

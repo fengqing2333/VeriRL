@@ -1,6 +1,6 @@
 [project]
 name = "verirl"
-version = "5.3.1"
+version = "5.4.0"
 description = "Framework-agnostic RLVR reward hacking diagnostics and transparent single-GPU post-training engine."
 readme = "README.md"
 license = { file = "LICENSE" }
@@ -11,6 +11,10 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+native = [
+    "pandas==3.1.2",
+    "pyarrow==26.0.1",
+]
 train = [
     "torch>=2.5",
     "transformers>=4.46,<5.0",
@@ -69,3 +73,4 @@ select = ["E", "F", "I", "UP", "B"]
 "src/verirl/visualization/html.py" = ["E501"]
 "src/verirl/visualization/data.py" = ["E501"]
 "src/verirl/streaming_html.py" = ["E501"]
+"src/verirl/quickstart.py" = ["E501"]

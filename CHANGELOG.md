@@ -2,6 +2,56 @@
 
 All notable changes to `VeriRL` will be documented in this file.
 
+## [5.4.0] - 2027-01-02
+
+### Added
+- **Installable offline quickstart**: `verirl quickstart --out-dir DIR` runs
+  from the installed wheel without repository fixtures, network or a server.
+  It generates explicitly synthetic math and tool-call inputs, clean/polluted/
+  missing-declaration variants of one small input, five self-contained
+  interactive reports, a landing page, a manifest and a generic-adapter
+  mapping example. Non-empty targets are refused without overwriting files.
+- **User-first documentation**: a rewritten English README and corresponding
+  Chinese entry (`README.zh-CN.md`) explain applicable logs, questions, minimal
+  fields, limits, the convert → validate → recompute → report/CI pipeline and
+  one copyable installation path. Historical research/release links are
+  retained. `docs/V5_4_BRING_YOUR_LOGS.md` covers fields, order, grouping,
+  reward/normalization/epsilon definitions, missing evidence, TRL/verl
+  boundaries, generic mapping and CI gates.
+- **Public-safe offline static demo**: the synthetic single-file report
+  `examples/v5_4_demo.html` has search/filter/pagination/group detail, renders
+  all integrity dimensions and gates, includes explicit sanitized samples and
+  an inert hostile-text probe, and was verified in offline Chrome at desktop
+  and 390 px widths with zero external requests or runtime/CSP errors.
+- **Recomputable GRPO case**: `scripts/recompute_v5_4_grpo_case.py` uses only
+  the standard library on the public V5.1 Qwen2.5-1.5B / M094 log. It
+  reproduces 3/100 all-wrong auxiliary-variance groups, the 17.9% and 17.8%
+  absolute-advantage shares with explicit numerators/denominators, and the
+  M094 standardization/epsilon arithmetic. The analysis separates observed
+  trainer data, an offline fixed-text 0.1x counterfactual and unverified
+  gradient/reward-hacking hypotheses.
+- **Declared native extra**: `verirl[native]` declares `pandas==3.1.2` and
+  `pyarrow==26.0.1` for TRL native parquet decoding; the base wheel remains
+  NumPy + PyYAML only.
+
+### Packaging and automation
+- Version, changelog, roadmap, compatibility table, acceptance report, source
+  distribution and wheel for the `5.4.0` local candidate. The wheel bundles
+  only the package and metadata; generated synthetic examples are available
+  in the source tree and through `verirl quickstart`.
+- CPU GitHub Actions adds an isolated wheel job: import/version identity,
+  clean-directory quickstart, the full documented gate matrix and the
+  independent review matrix. Local execution evidence remains distinct from
+  any future remote CI status.
+- Final installed-wheel reruns cover the V5.3.1 counterexample review, historical
+  V5.2.1/V5.1.1 reviews, documented quickstart exits 0/10/12, a million-row
+  hash-checked synthetic input, the independent streaming reference and real
+  offline-browser checks.
+
+See [V5.4 Acceptance](docs/V5_4_ACCEPTANCE.md),
+[Bring Your Own Logs](docs/V5_4_BRING_YOUR_LOGS.md) and
+[Compatibility](docs/V5_4_COMPATIBILITY.md).
+
 ## [5.3.1] - 2027-01-02
 
 ### Fixed
