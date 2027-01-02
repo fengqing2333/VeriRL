@@ -2,6 +2,70 @@
 
 All notable changes to `VeriRL` will be documented in this file.
 
+## [5.3.1] - 2027-01-02
+
+### Fixed
+- **Separated source integrity from numeric consistency**: streaming JSON,
+  terminal output, and offline HTML now report independent `verified`,
+  `unknown` or `failed` evidence for input order, group contiguity, run
+  identity, optional configuration fingerprint, shard membership/order/count,
+  declared group sizes, and native schedule/content provenance. Dimensions
+  include stable reason codes and evidence coverage. Legacy booleans are true
+  only when the corresponding evidence is verified; V5.3 reports missing the
+  new dimensions are read conservatively as `unknown`.
+- **Fail-closed one-run and shard boundaries**: conflicting `metadata.run_id`
+  values across files, across groups or inside a file, incompatible
+  `metadata.run_config_fingerprint`/`config_fingerprint` declarations,
+  reversed/duplicate/missing/out-of-range shard indices, index changes within
+  a file, contradictory shard counts, empty shards, conflicting group sizes,
+  declared truncated groups and external shard-count mismatches are rejected
+  before writing a report. Ordinary per-step metadata variation is ignored.
+- **Explicit partial/unknown evidence**: logs with missing or partial source
+  declarations remain readable with bounded memory, but are no longer called
+  complete. Removing one row from four undeclared equal rows leaves three
+  zero-advantage rows with a consistent observed-row audit and unknown source
+  integrity; a declared four-row group with only three rows is refused.
+  Physical shard positions and one-based lines remain traceable in details.
+- **Truthful defaults and privacy**: `audit.passed` is true only for a clean
+  numeric audit with verified integrity. Streaming structural errors and I/O
+  failures use public-safe reason codes without raw ids, metadata values,
+  prompt/completion text or local paths; failed structural runs preserve
+  inputs and existing output files. Successful reports still default to exit
+  zero for compatibility.
+
+### Added
+- **Streaming CI gates**: `verirl stream --fail-on inconsistent` requires a
+  clean numeric audit; `--strict-integrity` requires verified applicable
+  integrity. A producible report is persisted first, then exits 10 for numeric
+  inconsistency, 11 for missing/unavailable audit evidence, or 12 for failed
+  integrity-gate evidence. Usage/structural/I/O failures exit 2/3/4 without a
+  new report. Both gates may be combined; audit exits take priority.
+- **Independent V5.3.1 review**: `scripts/review_v5_3_1.py` builds temporary
+  synthetic inputs, accepts explicit CLI/Python/version/report targets, prints
+  the actual imported package location, and covers the counterexample matrix
+  without `.local`, `runs`, old wheels or network access. Permanent semantic
+  tests use synthetic fixtures only.
+- **Independent real-data recomputation**: `scripts/audit_v5_3_external.py`
+  reads the five original SmolLM2 parquet files without importing VeriRL,
+  verifies native/sidecar hashes and every row against the sidecar, and
+  recomputes weighted rewards, sample standard deviation, epsilon-normalised
+  advantages and trainer-state component summaries. The public-safe output is
+  [the recomputation summary](examples/v5_3_smollm2_recomputation.json).
+
+### Corrected
+- **SmolLM2 task-reward evidence**: independent recomputation found 4/80
+  `task_score=1` records, by step `3, 1, 0, 0, 0` (overall mean `0.05`), not
+  zero reward throughout. There are 11/20 all-wrong groups with format-reward
+  variance. The weighted reward is `task_score + 0.25 * format_score`, the
+  standard deviation uses `ddof=1`, and TRL 0.29.1 uses the hard-coded `1e-4`
+  epsilon in the advantage denominator; `GRPOConfig.epsilon=0.2` is PPO clipping and
+  produces a `0.9219` maximum deviation. The original parquet files and
+  historical V5.3 artifacts are unchanged; the V5.3 acceptance report now
+  carries an erratum.
+
+See [V5.3.1 Acceptance](docs/V5_3_1_ACCEPTANCE.md) and
+[V5.3 errata](docs/V5_3_ACCEPTANCE.md).
+
 ## [5.3.0] - 2027-01-02
 
 ### Added

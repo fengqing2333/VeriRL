@@ -130,6 +130,23 @@ try {
   const desktop = await evaluate(`(() => { const d=window.__VERIRL_APP__.data; return {title:document.title, cards:document.querySelectorAll('#summary-cards .card').length, records:d.total_records, groupsTotal:d.total_groups, displayed:d.groups_displayed, rows:document.querySelectorAll('#group-body tr').length, named:d.groups.filter(g=>g.case_labels.length).map(g=>g.case_labels.join(' / ')), samples:d.privacy.include_samples, timing:window.__VERIRL_TIMING__, nav:performance.getEntriesByType('navigation').map(n=>({domContentLoaded:n.domContentLoadedEventEnd,loadEventEnd:n.loadEventEnd}))}; })()`);
   check("summary cards and backend counts rendered", desktop.cards >= 10 && desktop.records > 0 && desktop.groupsTotal >= 1 && desktop.rows > 0, JSON.stringify(desktop));
   check("page startup timing marked", desktop.timing && desktop.timing.startup_ms > 0, JSON.stringify(desktop.timing));
+  const evidence = await evaluate(`(() => { const a=window.__VERIRL_APP__.data; const i=a.integrity; const names=Array.from(document.querySelectorAll('#integrity-body tr')).map(r=>r.children[0]?.textContent||''); return {status:i.status, dimensions:Object.keys(i.dimensions||{}), rows:names, integrityText:document.getElementById('integrity-text').textContent, gate:a.gates, gateText:document.getElementById('gate-text').textContent, gateClass:document.getElementById('gate-text').className}; })()`);
+  check("integrity status and every dimension are rendered from backend evidence",
+    evidence.rows.length === evidence.dimensions.length
+      && evidence.dimensions.every((name) => evidence.rows.includes(name))
+      && evidence.integrityText.includes("Overall integrity: " + evidence.status)
+      && evidence.integrityText.includes("run_identity=")
+      && evidence.integrityText.includes("declared_group_sizes="),
+    JSON.stringify({status:evidence.status, rows:evidence.rows, dimensions:evidence.dimensions}));
+  const gateOk = evidence.gate.status === "not_requested"
+    ? evidence.gateText.includes("not requested")
+    : evidence.gateText.includes(evidence.gate.status.toUpperCase())
+      && evidence.gateText.includes("exit " + evidence.gate.exit_code)
+      && evidence.gateText.includes("persisted");
+  check("CI gate result and exit code are visible and match embedded model",
+    Boolean(evidence.gate) && gateOk
+      && (evidence.gate.status === "not_requested" || evidence.gateText.includes((evidence.gate.reasons || []).join(", ") || "none")),
+    JSON.stringify({gate:evidence.gate, visible:evidence.gateText, className:evidence.gateClass}));
   const shots = [];
   const overviewShot = await screenshot("desktop_overview");
   if (overviewShot) shots.push(overviewShot);

@@ -40,6 +40,9 @@ from verirl.schema import (
     load_rollouts_with_locations,
 )
 from verirl.streaming import (
+    STREAM_EXIT_IO,
+    STREAM_EXIT_STRUCTURE,
+    STREAM_EXIT_USAGE,
     StreamingConfig,
     StreamingLimits,
     stream_rollouts,
@@ -548,6 +551,23 @@ def build_parser() -> argparse.ArgumentParser:
     stream_parser.add_argument("--max-batch-records", type=int, default=100_000)
     stream_parser.add_argument("--max-temp-mib", type=int, default=2048)
     stream_parser.add_argument("--temp-dir", default=None)
+    stream_parser.add_argument(
+        "--fail-on",
+        choices=["inconsistent"],
+        default=None,
+        help=(
+            "Enable the numeric audit CI gate. Only a clean 'consistent' audit passes; "
+            "inconsistency exits 10, missing/unavailable audit evidence exits 11."
+        ),
+    )
+    stream_parser.add_argument(
+        "--strict-integrity",
+        action="store_true",
+        help=(
+            "Enable the source-integrity CI gate: every applicable integrity dimension "
+            "must be verified; otherwise the report is written and the command exits 12."
+        ),
+    )
 
     return parser
 
@@ -901,15 +921,30 @@ def _cmd_visualize(args: argparse.Namespace) -> int:
 
 
 def _cmd_stream(args: argparse.Namespace) -> int:
+    protected_inputs = [(f"shard {index + 1}", path) for index, path in enumerate(args.inputs)]
     try:
         ensure_safe_output_paths(
-            [(f"shard {index + 1}", path) for index, path in enumerate(args.inputs)],
+            protected_inputs,
             {"--out": args.out, "--json": args.json_out},
         )
+    except (ValueError, TypeError, OSError):
+        print(
+            "error[stream_output_conflict]: --out or --json conflicts with a protected "
+            "input or another output; no files were written.",
+            file=sys.stderr,
+        )
+        return STREAM_EXIT_STRUCTURE
+    try:
+        if args.expected_shards is not None and args.expected_shards < 1:
+            raise ValueError("--expected-shards must be at least 1.")
         case_labels: dict[str, str] = {}
-        for name, spec in _named_cli_pairs(args.case_label, "--case-label"):
+        try:
+            raw_pairs = _named_cli_pairs(args.case_label, "--case-label")
+        except ValueError:
+            raise ValueError("--case-label must be NAME=GROUP or NAME=STEP:GROUP.") from None
+        for name, spec in raw_pairs:
             if name in case_labels:
-                raise ValueError(f"Duplicate case label {name!r}.")
+                raise ValueError("Duplicate --case-label name.")
             case_labels[name] = spec
         config = StreamingConfig(
             normalization=args.normalization,
@@ -928,6 +963,11 @@ def _cmd_stream(args: argparse.Namespace) -> int:
             max_batch_records=args.max_batch_records,
             max_temp_bytes=args.max_temp_mib * 1024 * 1024,
         )
+    except (ValueError, TypeError, OverflowError) as exc:
+        message = str(exc)
+        print(f"error[stream_parameters]: {message}", file=sys.stderr)
+        return STREAM_EXIT_USAGE
+    try:
         data = stream_rollouts(
             args.inputs,
             config=config,
@@ -937,24 +977,45 @@ def _cmd_stream(args: argparse.Namespace) -> int:
             expected_shards=args.expected_shards,
             title=args.title,
             temp_dir=args.temp_dir,
+            fail_on=args.fail_on,
+            strict_integrity=args.strict_integrity,
         )
-        target = export_stream_report(
-            data,
-            args.out,
-            json_path=args.json_out,
-            protected_inputs=[
-                (f"shard {index + 1}", path) for index, path in enumerate(args.inputs)
-            ],
+    except OSError:
+        print(
+            "error[stream_io]: unable to read an input shard or use its temporary "
+            "directory; no report was written.",
+            file=sys.stderr,
         )
+        return STREAM_EXIT_IO
     except (
-        OSError,
         RolloutValidationError,
         ValueError,
         TypeError,
         OverflowError,
     ) as exc:
-        print(f"error: {exc}", file=sys.stderr)
-        return 1
+        print(f"error[stream_structure]: {exc}", file=sys.stderr)
+        return STREAM_EXIT_STRUCTURE
+    try:
+        target = export_stream_report(
+            data,
+            args.out,
+            json_path=args.json_out,
+            protected_inputs=protected_inputs,
+        )
+    except (ValueError, TypeError):
+        print(
+            "error[stream_output_conflict]: --out or --json conflicts with a protected "
+            "input or another output; no report was written by this export step.",
+            file=sys.stderr,
+        )
+        return STREAM_EXIT_STRUCTURE
+    except OSError:
+        print(
+            "error[stream_io]: unable to write the requested report; inspect existing "
+            "output files before retrying.",
+            file=sys.stderr,
+        )
+        return STREAM_EXIT_IO
     audit = data["audit"]
     print(
         f"Wrote streaming report {target} "
@@ -963,8 +1024,13 @@ def _cmd_stream(args: argparse.Namespace) -> int:
     print(
         f"  {data['total_records']} records · {data['total_groups']} groups · "
         f"{data['num_steps']} steps · audit {audit['verdict']} · "
+        f"integrity {data['integrity']['status']} · "
         f"{data['groups_displayed']}/{data['total_groups']} groups embedded"
     )
+    if data["integrity"]["status"] != "verified":
+        print(
+            "  Integrity reasons: " + (", ".join(data["integrity"]["reasons"]) or "none recorded")
+        )
     print(
         "Privacy: "
         + (
@@ -973,7 +1039,19 @@ def _cmd_stream(args: argparse.Namespace) -> int:
             else "prompt/response text hidden by default"
         )
     )
-    return 0
+    gate = data["gates"]
+    if gate["status"] != "not_requested":
+        reasons = ", ".join(gate["reasons"]) or "none"
+        print(
+            f"  CI gate: {gate['status']} · code {gate['exit_code']} · "
+            f"fail_on={gate['fail_on']} · strict_integrity={gate['strict_integrity']} · "
+            f"reasons={reasons}"
+        )
+        if gate["status"] == "failed":
+            print("  Report was persisted before the gate exit code was returned.")
+    else:
+        print("  CI gate: not requested (compatibility default).")
+    return int(gate["exit_code"])
 
 
 def _cmd_eval(args: argparse.Namespace) -> int:

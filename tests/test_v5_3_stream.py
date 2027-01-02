@@ -300,7 +300,7 @@ def test_v53_spilled_group_rejects_duplicate_ids_and_cleans_temporary_files(
     source = _write_records(tmp_path / "duplicate-after-spill.jsonl", rows)
     temp_parent = tmp_path / "temp"
     temp_parent.mkdir()
-    with pytest.raises(ValueError, match="Duplicate completion_id 'c0'"):
+    with pytest.raises(ValueError, match=r"stream_duplicate_completion_id"):
         stream_rollouts(
             source,
             config=StreamingConfig(std_ddof=0),

@@ -44,6 +44,36 @@ from verirl.schema import RolloutRecord, RolloutValidationError
 from verirl.visualization.data import _sanitize_nested
 from verirl.visualization.sanitize import sanitize_label, sanitize_text
 
+INTEGRITY_VERIFIED = "verified"
+INTEGRITY_UNKNOWN = "unknown"
+INTEGRITY_FAILED = "failed"
+INTEGRITY_STATUSES = (INTEGRITY_VERIFIED, INTEGRITY_UNKNOWN, INTEGRITY_FAILED)
+
+STREAM_EXIT_OK = 0
+STREAM_EXIT_USAGE = 2
+STREAM_EXIT_STRUCTURE = 3
+STREAM_EXIT_IO = 4
+STREAM_EXIT_AUDIT_INCONSISTENT = 10
+STREAM_EXIT_AUDIT_INSUFFICIENT = 11
+STREAM_EXIT_INTEGRITY_GATE = 12
+
+
+def _integrity_dimension(
+    status: str,
+    reason_codes: Sequence[str],
+    coverage: Mapping[str, Any],
+    *,
+    applicable: bool = True,
+) -> dict[str, Any]:
+    if status not in INTEGRITY_STATUSES:
+        raise ValueError(f"Unknown integrity status: {status!r}.")
+    return {
+        "status": status,
+        "applicable": bool(applicable),
+        "reason_codes": sorted(set(reason_codes)),
+        "coverage": dict(coverage),
+    }
+
 
 @dataclass(frozen=True, slots=True)
 class StreamingConfig:
@@ -152,6 +182,7 @@ class _GroupBuffer:
         self.bytes = 0
         self.prompt_id: str | None = None
         self.declared_size: int | None = None
+        self.declared_rows = 0
         self.rank: int | None = None
         self.batch_id: str | None = None
         self.source_lines: list[int] = []
@@ -165,23 +196,26 @@ class _GroupBuffer:
             self.prompt_id = record.prompt_id
         elif record.prompt_id != self.prompt_id:
             raise ValueError(
-                f"Group {record.group_id!r} at step {record.step} contains conflicting prompt IDs."
+                f"error[stream_conflicting_prompt_ids]: Group at step {record.step} "
+                "contains conflicting prompt IDs."
             )
         if record.group_size is not None:
             if self.declared_size is None:
                 self.declared_size = record.group_size
             elif self.declared_size != record.group_size:
                 raise ValueError(
-                    f"Group {record.group_id!r} at step {record.step} has conflicting "
-                    "declared sizes."
+                    f"error[stream_conflicting_group_sizes]: Group at step {record.step} "
+                    "has conflicting declared sizes."
                 )
+            self.declared_rows += 1
         rank = _rank(record)
         if rank is not None:
             if self.rank is None:
                 self.rank = rank
             elif self.rank != rank:
                 raise ValueError(
-                    f"Group {record.group_id!r} at step {record.step} has conflicting rank values."
+                    f"error[stream_conflicting_ranks]: Group at step {record.step} "
+                    "has conflicting rank values."
                 )
         if self.engine.config.normalization == "batch":
             batch_id = verified_batch_id(record)
@@ -189,14 +223,15 @@ class _GroupBuffer:
                 self.batch_id = batch_id
             elif self.batch_id != batch_id:
                 raise ValueError(
-                    f"Group {record.group_id!r} at step {record.step} spans verified batches."
+                    f"error[stream_group_spans_batches]: Group at step {record.step} "
+                    "spans verified batches."
                 )
         completion_id = record.completion_id
         if self.id_conn is None:
             if completion_id in self.seen_ids:
                 raise ValueError(
-                    f"Duplicate completion_id {completion_id!r} in group "
-                    f"{record.group_id!r} at step {record.step}."
+                    f"error[stream_duplicate_completion_id]: Duplicate completion_id "
+                    f"within a group at step {record.step}."
                 )
             self.seen_ids.add(completion_id)
         else:
@@ -205,8 +240,8 @@ class _GroupBuffer:
                 self.id_conn.commit()
             except sqlite3.IntegrityError as exc:
                 raise ValueError(
-                    f"Duplicate completion_id {completion_id!r} in group "
-                    f"{record.group_id!r} at step {record.step}."
+                    f"error[stream_duplicate_completion_id]: Duplicate completion_id "
+                    f"within a group at step {record.step}."
                 ) from exc
             self._charge_id_spool()
         item = (record, shard_index, shard_name, line)
@@ -363,10 +398,24 @@ class _Engine:
         self.synthetic_records = 0
         self.synthetic_missing = 0
         self.native_seen = False
+        self.native_records = 0
         self.schedule_any_false = False
         self.schedule_any_not_true = False
         self.content_any_false = False
         self.content_any_not_true = False
+
+        self.run_identity_declared = 0
+        self.run_identity_values: set[str] = set()
+        self.run_config_declared = 0
+        self.run_config_values: set[str] = set()
+        self.group_size_declared_records = 0
+        self.group_size_full_groups = 0
+        self.group_size_partial_groups = 0
+        self.group_size_undeclared_groups = 0
+        self.shard_index_records = 0
+        self.shard_index_missing_records = 0
+        self.shard_count_records = 0
+        self.shard_count_missing_records = 0
 
         self.total_zero_var_groups = 0
         self.task_zero_var_groups = 0
@@ -400,7 +449,11 @@ class _Engine:
 
         self.shard_rows: list[dict[str, Any]] = []
         self.shard_declared_indices: list[int | None] = []
-        self.declared_shard_counts: set[int] = set()
+        self.shard_index_file_statuses: list[str] = []
+        self.shard_count_file_statuses: list[str] = []
+        self.shard_declared_counts: list[int | None] = []
+        self.shard_observed_indices: list[int | None] = []
+        self.shard_observed_counts: list[int | None] = []
         self.spool_current = 0
         self.spool_peak = 0
         self.spool_files = 0
@@ -443,9 +496,15 @@ class _Engine:
             )
         for index, path in enumerate(paths):
             records_in_shard = 0
-            declared_index: int | None = None
-            declared_index_seen = False
-            with path.open("r", encoding="utf-8") as handle:
+            index_values: set[int] = set()
+            count_values: set[int] = set()
+            index_present = 0
+            count_present = 0
+            try:
+                handle = path.open("r", encoding="utf-8")
+            except OSError:
+                raise OSError(f"Unable to read input shard {index + 1}.") from None
+            with handle:
                 for line_number, raw_line in enumerate(handle, start=1):
                     stripped = raw_line.strip()
                     if not stripped:
@@ -453,20 +512,28 @@ class _Engine:
                     started = time.perf_counter()
                     try:
                         payload = strict_json_loads(stripped)
-                    except ValueError as exc:
+                    except ValueError:
                         raise RolloutValidationError(
-                            f"{path.name} line {line_number}: invalid JSON ({exc})",
-                            line_number=line_number,
-                        ) from exc
+                            f"Input shard {index + 1}, line {line_number}: invalid JSON.",
+                            line_number=None,
+                        ) from None
                     if not isinstance(payload, dict):
                         raise RolloutValidationError(
-                            f"{path.name} line {line_number}: expected a JSON object.",
-                            line_number=line_number,
+                            f"Input shard {index + 1}, line {line_number}: expected a JSON object.",
+                            line_number=None,
                         )
-                    record = RolloutRecord.from_dict(payload, line_number=line_number)
+                    try:
+                        record = RolloutRecord.from_dict(payload, line_number=line_number)
+                    except RolloutValidationError:
+                        raise RolloutValidationError(
+                            f"Input shard {index + 1}, line {line_number}: "
+                            "invalid rollout record schema.",
+                            line_number=None,
+                        ) from None
                     self.parse_seconds += time.perf_counter() - started
                     metadata = record.metadata
-                    shard_count = metadata.get("shard_count")
+                    self._note_run_identity(record)
+                    shard_count = metadata.get("shard_count", None)
                     if shard_count is not None:
                         if (
                             isinstance(shard_count, bool)
@@ -474,10 +541,21 @@ class _Engine:
                             or shard_count < 1
                         ):
                             raise ValueError(
-                                f"{path.name} line {line_number}: invalid metadata.shard_count."
+                                f"error[shard_count_invalid]: Input shard {index + 1}, "
+                                f"line {line_number}: invalid metadata.shard_count."
                             )
-                        self.declared_shard_counts.add(shard_count)
-                    shard_index = metadata.get("shard_index")
+                        count_values.add(shard_count)
+                        count_present += 1
+                        self.shard_count_records += 1
+                        if len(count_values) > 1:
+                            raise ValueError(
+                                "error[shard_count_conflict]: One physical input shard mixes "
+                                f"metadata.shard_count values (shard {index + 1}, "
+                                f"line {line_number})."
+                            )
+                    else:
+                        self.shard_count_missing_records += 1
+                    shard_index = metadata.get("shard_index", None)
                     if shard_index is not None:
                         if (
                             isinstance(shard_index, bool)
@@ -485,30 +563,67 @@ class _Engine:
                             or shard_index < 0
                         ):
                             raise ValueError(
-                                f"{path.name} line {line_number}: invalid metadata.shard_index."
+                                f"error[shard_index_invalid]: Input shard {index + 1}, "
+                                f"line {line_number}: invalid metadata.shard_index."
                             )
-                        if declared_index_seen and shard_index != declared_index:
+                        index_values.add(shard_index)
+                        index_present += 1
+                        self.shard_index_records += 1
+                        if len(index_values) > 1:
                             raise ValueError(
-                                f"{path.name} mixes metadata.shard_index values {declared_index} "
-                                f"and {shard_index}."
+                                "error[shard_index_conflict]: One physical input shard mixes "
+                                f"metadata.shard_index values (shard {index + 1}, "
+                                f"line {line_number})."
                             )
-                        declared_index_seen = True
-                        declared_index = shard_index
+                    else:
+                        self.shard_index_missing_records += 1
                     started = time.perf_counter()
                     self._accept(record, index, path.name, line_number)
                     self.compute_seconds += time.perf_counter() - started
                     records_in_shard += 1
             if not records_in_shard:
                 raise ValueError(f"Input shard {index + 1} is empty.")
+            if index_present == records_in_shard:
+                index_status = "complete"
+                declared_index = next(iter(index_values))
+            elif index_present:
+                index_status = "partial"
+                declared_index = next(iter(index_values))
+            else:
+                index_status = "missing"
+                declared_index = None
+            if count_present == records_in_shard:
+                count_status = "complete"
+                declared_count = next(iter(count_values))
+            elif count_present:
+                count_status = "partial"
+                declared_count = next(iter(count_values))
+            else:
+                count_status = "missing"
+                declared_count = None
             self.input_files.append(path)
-            self.shard_declared_indices.append(declared_index)
+            self.shard_index_file_statuses.append(index_status)
+            self.shard_count_file_statuses.append(count_status)
+            self.shard_observed_indices.append(declared_index)
+            self.shard_observed_counts.append(declared_count)
+            self.shard_declared_indices.append(
+                declared_index if index_status == "complete" else None
+            )
+            self.shard_declared_counts.append(
+                declared_count if count_status == "complete" else None
+            )
             self.shard_rows.append(
                 {
                     "order": index + 1,
                     "name": sanitize_label(path.name),
                     "records": records_in_shard,
                     "bytes": path.stat().st_size,
-                    "declared_shard_index": declared_index,
+                    "declared_shard_index": declared_index if index_status == "complete" else None,
+                    "declared_shard_count": declared_count if count_status == "complete" else None,
+                    "observed_shard_index": declared_index,
+                    "observed_shard_count": declared_count,
+                    "shard_index_evidence": index_status,
+                    "shard_count_evidence": count_status,
                 }
             )
         self._finish_current()
@@ -519,38 +634,82 @@ class _Engine:
 
     def _validate_shards(self) -> None:
         count = len(self.input_files)
-        if len(self.declared_shard_counts) > 1:
-            raise ValueError(
-                f"Conflicting metadata shard counts: {sorted(self.declared_shard_counts)}."
-            )
-        if self.declared_shard_counts:
-            declared = next(iter(self.declared_shard_counts))
+        present_counts = [value for value in self.shard_observed_counts if value is not None]
+        if len(set(present_counts)) > 1:
+            raise ValueError("Conflicting metadata.shard_count declarations across input.")
+        if present_counts:
+            declared = present_counts[0]
             if declared != count:
                 raise ValueError(
                     f"Input declares {declared} shards but {count} explicit shards were supplied."
                 )
-            self.expected_shards = declared
         if self.expected_shards is not None and self.expected_shards != count:
             raise ValueError(f"Expected {self.expected_shards} shards but received {count}.")
-        indices = [
-            declared if declared is not None else index
-            for index, declared in enumerate(self.shard_declared_indices)
-        ]
-        if len(set(indices)) != len(indices):
-            raise ValueError(f"Shard index collision or duplicate supplied shard: {indices}.")
-        expected_indices = set(range(count))
-        if set(indices) != expected_indices:
+        observed_indices = [index for index in self.shard_observed_indices if index is not None]
+        if len(set(observed_indices)) != len(observed_indices):
             raise ValueError(
-                f"Missing or out-of-range shard indices: observed {sorted(indices)}, "
+                f"Shard index collision or duplicate supplied shard: {sorted(observed_indices)}."
+            )
+        expected_indices = list(range(count))
+        if any(index not in expected_indices for index in observed_indices):
+            raise ValueError(
+                f"Missing or out-of-range shard indices: observed {sorted(observed_indices)}, "
                 f"expected {sorted(expected_indices)}."
             )
+        if all(status == "complete" for status in self.shard_index_file_statuses):
+            if observed_indices != expected_indices:
+                raise ValueError(
+                    "Explicit shard order does not match metadata.shard_index: "
+                    f"observed {observed_indices}, expected {expected_indices}; "
+                    "input is never reordered."
+                )
+
+    def _note_run_identity(self, record: RolloutRecord) -> None:
+        metadata = record.metadata
+        run_id = metadata.get("run_id")
+        if run_id is not None:
+            if not isinstance(run_id, str) or not run_id.strip():
+                raise ValueError(
+                    "error[run_identity_invalid]: metadata.run_id must be a non-empty string."
+                )
+            self.run_identity_declared += 1
+            self.run_identity_values.add(run_id)
+            if len(self.run_identity_values) > 1:
+                raise ValueError(
+                    "error[run_identity_conflict]: Multiple metadata.run_id values occur in "
+                    "one explicit input set; refusing to combine different runs."
+                )
+        fingerprint: str | None = None
+        for key in ("run_config_fingerprint", "config_fingerprint"):
+            value = metadata.get(key)
+            if value is None:
+                continue
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(
+                    f"error[run_config_fingerprint_invalid]: metadata.{key} must be "
+                    "a non-empty string."
+                )
+            if fingerprint is not None and value != fingerprint:
+                raise ValueError(
+                    "error[run_config_fingerprint_conflict]: One record declares "
+                    "incompatible run configuration fingerprints."
+                )
+            fingerprint = value
+        if fingerprint is not None:
+            self.run_config_declared += 1
+            self.run_config_values.add(fingerprint)
+            if len(self.run_config_values) > 1:
+                raise ValueError(
+                    "error[run_config_fingerprint_conflict]: Multiple incompatible "
+                    "metadata.run_config_fingerprint values occur in one input set."
+                )
 
     def _accept(self, record: RolloutRecord, shard_index: int, shard_name: str, line: int) -> None:
         key = (record.step, record.group_id)
         if self.previous_key is not None and key < self.previous_key:
             raise ValueError(
-                f"Input is not sorted by (step, group_id): {key} follows {self.previous_key} "
-                f"at {shard_name} line {line}."
+                "error[stream_not_sorted]: Input is not sorted by (step, group_id) at "
+                f"shard {shard_index + 1}, line {line}; input is never reordered."
             )
         if self.first_step is None:
             self.first_step = record.step
@@ -566,6 +725,7 @@ class _Engine:
         self.current.add(record, shard_index, shard_name, line)
         self.previous_key = key
         self.total_records += 1
+        self.group_size_declared_records += int(record.group_size is not None)
         self.sum_total.add(record.total_reward)
         if record.task_reward is None:
             self.current_task_missing = True
@@ -588,6 +748,7 @@ class _Engine:
         if not isinstance(grouping, Mapping):
             return
         self.native_seen = True
+        self.native_records += 1
         if "schedule_verified" in grouping:
             schedule = grouping.get("schedule_verified")
             schedule = schedule if isinstance(schedule, bool) else None
@@ -615,15 +776,17 @@ class _Engine:
         if group.declared_size is not None and group.count != group.declared_size:
             group.close()
             raise ValueError(
-                f"Group {group.group_id!r} at step {group.step} declared {group.declared_size} "
-                f"records but the stream ended the group after {group.count}."
+                f"error[group_size_mismatch]: Group at step {group.step} declared "
+                f"{group.declared_size} records but the stream ended the group after "
+                f"{group.count}."
             )
+        self._note_group_size(group)
         self.total_groups += 1
         if self.config.std_ddof == 1 and group.count < 2:
             group.close()
             raise ValueError(
-                f"Group {group.group_id!r} at step {group.step} has {group.count} record; "
-                "sample standard deviation (std_ddof=1) requires at least two."
+                f"error[group_too_small]: Group at step {group.step} has {group.count} "
+                "record; sample standard deviation (std_ddof=1) requires at least two."
             )
         if self.config.normalization == "batch":
             if self.batch_groups and group.batch_id != self.batch_id:
@@ -643,6 +806,14 @@ class _Engine:
         except BaseException:
             group.close()
             raise
+
+    def _note_group_size(self, group: _GroupBuffer) -> None:
+        if group.declared_size is None:
+            self.group_size_undeclared_groups += 1
+        elif group.declared_rows == group.count:
+            self.group_size_full_groups += 1
+        else:
+            self.group_size_partial_groups += 1
 
     def _flush_batch(self) -> None:
         if not self.batch_groups:
@@ -922,8 +1093,8 @@ class _Engine:
                 self.label_targets[label] = key
             elif previous != key:
                 raise ValueError(
-                    f"Ambiguous --case-label {label!r} matches both {previous} and {key}; "
-                    "use step:GROUP."
+                    f"Ambiguous --case-label {sanitize_label(label)!r} matches multiple "
+                    "groups; use step:GROUP."
                 )
             self.matched_labels.add(label)
         if labels:
@@ -1077,12 +1248,278 @@ class _Engine:
         elif key > self.details[0][0]:
             heapq.heapreplace(self.details, item)
 
+    def _integrity_payload(
+        self,
+        schedule: bool | None,
+        content: bool | None,
+    ) -> dict[str, Any]:
+        """Describe evidence separately from the observed-row arithmetic verdict."""
+        total = self.total_records
+        index_statuses = list(self.shard_index_file_statuses)
+        count_statuses = list(self.shard_count_file_statuses)
+        files_total = len(index_statuses)
+        index_complete = sum(status == "complete" for status in index_statuses)
+        index_partial = sum(status == "partial" for status in index_statuses)
+        index_missing = sum(status == "missing" for status in index_statuses)
+        count_complete = sum(status == "complete" for status in count_statuses)
+        count_partial = sum(status == "partial" for status in count_statuses)
+        count_missing = sum(status == "missing" for status in count_statuses)
+        declared_indices = [
+            row["declared_shard_index"]
+            for row in self.shard_rows
+            if row["declared_shard_index"] is not None
+        ]
+        declared_counts = sorted(
+            {
+                row["declared_shard_count"]
+                for row in self.shard_rows
+                if row["declared_shard_count"] is not None
+            }
+        )
+
+        if index_complete == files_total:
+            membership_status = INTEGRITY_VERIFIED
+            membership_reasons: list[str] = []
+            order_status = INTEGRITY_VERIFIED
+            order_reasons: list[str] = []
+            supplied_order_matches: bool | None = True
+        else:
+            membership_status = INTEGRITY_UNKNOWN
+            suffix = "missing" if index_complete == 0 and index_partial == 0 else "partial"
+            membership_reasons = [f"shard_membership_indices_{suffix}"]
+            order_status = INTEGRITY_UNKNOWN
+            order_reasons = [f"shard_order_indices_{suffix}"]
+            supplied_order_matches = None
+
+        if count_complete == files_total:
+            count_status = INTEGRITY_VERIFIED
+            count_reasons: list[str] = []
+        else:
+            count_status = INTEGRITY_UNKNOWN
+            suffix = "missing" if count_complete == 0 and count_partial == 0 else "partial"
+            count_reasons = [f"shard_count_{suffix}"]
+
+        if self.run_identity_declared == total:
+            identity_status = INTEGRITY_VERIFIED
+            identity_reasons: list[str] = []
+        elif self.run_identity_declared == 0:
+            identity_status = INTEGRITY_UNKNOWN
+            identity_reasons = ["run_identity_missing"]
+        else:
+            identity_status = INTEGRITY_UNKNOWN
+            identity_reasons = ["run_identity_partial"]
+
+        if self.run_config_declared == 0:
+            config_status = INTEGRITY_UNKNOWN
+            config_reasons = ["run_config_fingerprint_not_declared"]
+            config_applicable = False
+        elif self.run_config_declared == total:
+            config_status = INTEGRITY_VERIFIED
+            config_reasons = []
+            config_applicable = True
+        else:
+            config_status = INTEGRITY_UNKNOWN
+            config_reasons = ["run_config_fingerprint_partial"]
+            config_applicable = True
+
+        if self.group_size_full_groups == self.total_groups:
+            group_status = INTEGRITY_VERIFIED
+            group_reasons: list[str] = []
+        else:
+            group_status = INTEGRITY_UNKNOWN
+            group_reasons = (
+                ["group_size_missing"]
+                if self.group_size_full_groups == 0 and self.group_size_partial_groups == 0
+                else ["group_size_partial"]
+            )
+
+        native_coverage = {
+            "records_total": total,
+            "records_with_native_grouping": self.native_records,
+        }
+        if self.native_records == 0:
+            native_schedule = _integrity_dimension(
+                INTEGRITY_UNKNOWN,
+                ["native_grouping_not_present"],
+                native_coverage,
+                applicable=False,
+            )
+            native_content = _integrity_dimension(
+                INTEGRITY_UNKNOWN,
+                ["native_grouping_not_present"],
+                native_coverage,
+                applicable=False,
+            )
+        else:
+            schedule_reasons: list[str] = []
+            if self.native_records < total:
+                schedule_reasons.append("native_grouping_partial")
+            if schedule is False:
+                schedule_reasons.append("native_schedule_failed")
+                schedule_status = INTEGRITY_FAILED
+            elif schedule is True:
+                schedule_status = INTEGRITY_UNKNOWN if schedule_reasons else INTEGRITY_VERIFIED
+            else:
+                schedule_reasons.append("native_schedule_unknown")
+                schedule_status = INTEGRITY_UNKNOWN
+            native_schedule = _integrity_dimension(
+                schedule_status,
+                schedule_reasons,
+                native_coverage,
+            )
+            content_reasons: list[str] = []
+            if self.native_records < total:
+                content_reasons.append("native_grouping_partial")
+            if content is False:
+                content_reasons.append("native_content_failed")
+                content_status = INTEGRITY_FAILED
+            elif content is True:
+                content_status = INTEGRITY_UNKNOWN if content_reasons else INTEGRITY_VERIFIED
+            else:
+                content_reasons.append("native_content_unknown")
+                content_status = INTEGRITY_UNKNOWN
+            native_content = _integrity_dimension(
+                content_status,
+                content_reasons,
+                native_coverage,
+            )
+
+        dimensions = {
+            "input_order": _integrity_dimension(
+                INTEGRITY_VERIFIED,
+                [],
+                {"records_checked": total, "out_of_order_pairs": 0},
+            ),
+            "group_contiguity": _integrity_dimension(
+                INTEGRITY_VERIFIED,
+                [],
+                {"groups_checked": self.total_groups, "split_groups": 0},
+            ),
+            "run_identity": _integrity_dimension(
+                identity_status,
+                identity_reasons,
+                {
+                    "records_total": total,
+                    "records_with_run_id": self.run_identity_declared,
+                    "distinct_run_ids": len(self.run_identity_values),
+                },
+            ),
+            "run_config_fingerprint": _integrity_dimension(
+                config_status,
+                config_reasons,
+                {
+                    "records_total": total,
+                    "records_with_fingerprint": self.run_config_declared,
+                    "distinct_fingerprints": len(self.run_config_values),
+                },
+                applicable=config_applicable,
+            ),
+            "shard_membership": _integrity_dimension(
+                membership_status,
+                membership_reasons,
+                {
+                    "files_total": files_total,
+                    "files_with_complete_index": index_complete,
+                    "files_with_partial_index": index_partial,
+                    "files_without_index": index_missing,
+                    "records_with_index": self.shard_index_records,
+                    "records_total": total,
+                    "distinct_indices_declared": len(set(declared_indices)),
+                },
+            ),
+            "shard_order": _integrity_dimension(
+                order_status,
+                order_reasons,
+                {
+                    "files_total": files_total,
+                    "declared_indices_in_supplied_order": [
+                        row["declared_shard_index"] for row in self.shard_rows
+                    ],
+                    "supplied_order_matches_declared": supplied_order_matches,
+                },
+            ),
+            "shard_count": _integrity_dimension(
+                count_status,
+                count_reasons,
+                {
+                    "supplied_shards": files_total,
+                    "externally_expected_shards": self.expected_shards,
+                    "declared_shard_counts": declared_counts,
+                    "files_with_complete_count": count_complete,
+                    "files_with_partial_count": count_partial,
+                    "files_without_count": count_missing,
+                    "records_with_count": self.shard_count_records,
+                    "records_total": total,
+                },
+            ),
+            "declared_group_sizes": _integrity_dimension(
+                group_status,
+                group_reasons,
+                {
+                    "groups_total": self.total_groups,
+                    "groups_fully_declared": self.group_size_full_groups,
+                    "groups_partially_declared": self.group_size_partial_groups,
+                    "groups_undeclared": self.group_size_undeclared_groups,
+                    "records_with_declared_group_size": self.group_size_declared_records,
+                    "records_total": total,
+                },
+            ),
+            "native_schedule": native_schedule,
+            "native_content": native_content,
+        }
+        applicable = [dimension for dimension in dimensions.values() if dimension["applicable"]]
+        if any(dimension["status"] == INTEGRITY_FAILED for dimension in applicable):
+            overall = INTEGRITY_FAILED
+        elif any(dimension["status"] == INTEGRITY_UNKNOWN for dimension in applicable):
+            overall = INTEGRITY_UNKNOWN
+        else:
+            overall = INTEGRITY_VERIFIED
+        reasons = sorted(
+            {
+                reason
+                for dimension in applicable
+                if dimension["status"] != INTEGRITY_VERIFIED
+                for reason in dimension["reason_codes"]
+            }
+        )
+        status = {name: dimension["status"] for name, dimension in dimensions.items()}
+        return {
+            "schema_version": "verirl.integrity.v1",
+            "status": overall,
+            "reasons": reasons,
+            "summary_rule": (
+                "Among applicable dimensions: any failed => failed; else any unknown => "
+                "unknown; else verified. A missing optional declaration does not imply "
+                "verification."
+            ),
+            "dimensions": dimensions,
+            "sorted_input_verified": status["input_order"] == INTEGRITY_VERIFIED,
+            "group_contiguity_verified": status["group_contiguity"] == INTEGRITY_VERIFIED,
+            "declared_group_sizes_verified": status["declared_group_sizes"] == INTEGRITY_VERIFIED,
+            "shard_membership_verified": all(
+                status[name] == INTEGRITY_VERIFIED
+                for name in ("shard_membership", "shard_order", "shard_count")
+            ),
+            "physical_file_and_line_retained_for_details": True,
+            "schedule_verified": schedule,
+            "content_complete": content,
+            "legacy_boolean_policy": (
+                "Legacy booleans are true only for verified evidence; unknown and failed "
+                "both map to false. Prefer the dimension statuses."
+            ),
+            "missing_dimensions_policy": (
+                "Reports without integrity.dimensions are legacy and must be read as "
+                "unknown for every dimension, regardless of old boolean values."
+            ),
+        }
+
     def finish(self) -> dict[str, Any]:
         if self.total_records == 0:
             raise ValueError("Streaming input contains no records.")
         missing = sorted(set(self.case_labels) - self.matched_labels)
         if missing:
-            raise ValueError(f"Case labels did not match any group: {missing}.")
+            safe_missing = [sanitize_label(label) for label in missing]
+            raise ValueError(f"Case labels did not match any group: {safe_missing}.")
         selected = sorted(
             self.details,
             key=lambda item: (
@@ -1131,6 +1568,7 @@ class _Engine:
             content = (
                 False if self.content_any_false else True if not self.content_any_not_true else None
             )
+        integrity = self._integrity_payload(schedule, content)
         if self.outside_groups:
             verdict = "inconsistent"
         elif self.missing_groups or self.insufficient_groups:
@@ -1142,7 +1580,7 @@ class _Engine:
         passed = (
             None
             if verdict == "unavailable"
-            else bool(verdict == "consistent" and schedule is not False and content is not False)
+            else bool(verdict == "consistent" and integrity["status"] == INTEGRITY_VERIFIED)
         )
         embedded_named = sum(bool(group["case_labels"]) for group in groups)
         timestamp = self.generated_at or datetime.now(UTC).isoformat(timespec="seconds")
@@ -1172,24 +1610,14 @@ class _Engine:
             "source": {
                 "shards": self.shard_rows,
                 "shard_count": len(self.shard_rows),
-                "projected_shard_indices": [
-                    declared if declared is not None else index
-                    for index, declared in enumerate(self.shard_declared_indices)
-                ],
+                "declared_shard_indices": list(self.shard_declared_indices),
+                "externally_expected_shards": self.expected_shards,
                 "contract": (
                     "Explicit ordered shards of one logical run; nondecreasing (step, group_id); "
                     "contiguous complete groups."
                 ),
             },
-            "integrity": {
-                "sorted_input_verified": True,
-                "group_contiguity_verified": True,
-                "declared_group_sizes_verified": True,
-                "shard_membership_verified": True,
-                "physical_file_and_line_retained_for_details": True,
-                "schedule_verified": schedule,
-                "content_complete": content,
-            },
+            "integrity": integrity,
             "total_records": self.total_records,
             "total_groups": self.total_groups,
             "num_steps": self.total_steps,
@@ -1269,6 +1697,12 @@ class _Engine:
                 "source_file": None,
                 "schedule_verified": schedule,
                 "content_complete": content,
+                "integrity_status": integrity["status"],
+                "integrity_reasons": integrity["reasons"],
+                "verdict_scope": (
+                    "Observed-row scalar arithmetic only; source completeness is reported "
+                    "separately under integrity."
+                ),
                 "verdict": verdict,
                 "passed": passed,
             },
@@ -1304,6 +1738,164 @@ class _Engine:
         return _sanitize_nested(payload)
 
 
+INTEGRITY_DIMENSION_ORDER = (
+    "input_order",
+    "group_contiguity",
+    "run_identity",
+    "run_config_fingerprint",
+    "shard_membership",
+    "shard_order",
+    "shard_count",
+    "declared_group_sizes",
+    "native_schedule",
+    "native_content",
+)
+
+
+def normalize_integrity_evidence(report: Mapping[str, Any]) -> dict[str, Any]:
+    """Read V5.3.1 integrity evidence; legacy reports without it are all unknown.
+
+    Old V5.3 reports contain only top-level booleans. Those booleans cannot be
+    reinterpreted as verified evidence because they were emitted even when the
+    required metadata was absent. A missing dimensions map is therefore read
+    as unknown for every dimension, and old boolean values are never promoted.
+    """
+    raw = report.get("integrity")
+    source = raw if isinstance(raw, Mapping) else {}
+    raw_dimensions = source.get("dimensions")
+    dimensions: dict[str, dict[str, Any]] = {}
+    legacy = not isinstance(raw_dimensions, Mapping)
+    total = report.get("total_records")
+    for name in INTEGRITY_DIMENSION_ORDER:
+        if isinstance(raw_dimensions, Mapping) and isinstance(raw_dimensions.get(name), Mapping):
+            item = dict(raw_dimensions[name])
+            raw_status = item.get("status")
+            item["status"] = raw_status if raw_status in INTEGRITY_STATUSES else INTEGRITY_UNKNOWN
+            item["applicable"] = bool(item.get("applicable", True))
+            item["reason_codes"] = [str(code) for code in item.get("reason_codes", [])]
+            item["coverage"] = dict(item.get("coverage") or {})
+            dimensions[name] = item
+        else:
+            dimensions[name] = _integrity_dimension(
+                INTEGRITY_UNKNOWN,
+                ["legacy_report_missing_dimensions"]
+                if legacy
+                else ["dimension_missing_from_report"],
+                {"records_total": total} if isinstance(total, int) else {},
+            )
+    applicable = [dimension for dimension in dimensions.values() if dimension["applicable"]]
+    if any(dimension["status"] == INTEGRITY_FAILED for dimension in applicable):
+        status = INTEGRITY_FAILED
+    elif any(dimension["status"] == INTEGRITY_UNKNOWN for dimension in applicable):
+        status = INTEGRITY_UNKNOWN
+    else:
+        status = INTEGRITY_VERIFIED
+    reasons = sorted(
+        {
+            reason
+            for dimension in applicable
+            if dimension["status"] != INTEGRITY_VERIFIED
+            for reason in dimension["reason_codes"]
+        }
+    )
+    status_by_name = {name: dimension["status"] for name, dimension in dimensions.items()}
+    return {
+        "schema_version": "verirl.integrity.v1",
+        "status": status,
+        "reasons": reasons,
+        "legacy_report": legacy,
+        "legacy_booleans_ignored": legacy,
+        "dimensions": dimensions,
+        "sorted_input_verified": status_by_name["input_order"] == INTEGRITY_VERIFIED,
+        "group_contiguity_verified": status_by_name["group_contiguity"] == INTEGRITY_VERIFIED,
+        "declared_group_sizes_verified": status_by_name["declared_group_sizes"]
+        == INTEGRITY_VERIFIED,
+        "shard_membership_verified": all(
+            status_by_name[name] == INTEGRITY_VERIFIED
+            for name in ("shard_membership", "shard_order", "shard_count")
+        ),
+        "physical_file_and_line_retained_for_details": bool(
+            legacy or source.get("physical_file_and_line_retained_for_details") is True
+        ),
+        "schedule_verified": (
+            None
+            if legacy
+            else source.get("schedule_verified")
+            if isinstance(source.get("schedule_verified"), bool)
+            or source.get("schedule_verified") is None
+            else None
+        ),
+        "content_complete": (
+            None
+            if legacy
+            else source.get("content_complete")
+            if isinstance(source.get("content_complete"), bool)
+            or source.get("content_complete") is None
+            else None
+        ),
+        "missing_dimensions_policy": (
+            "A report without integrity.dimensions is legacy: every dimension is unknown "
+            "and its old booleans are ignored."
+        ),
+    }
+
+
+def evaluate_stream_gates(
+    report: Mapping[str, Any],
+    *,
+    fail_on: str | None = None,
+    strict_integrity: bool = False,
+) -> dict[str, Any]:
+    """Evaluate CI gates after a truthful report model exists.
+
+    Priority is structural errors before report creation (not handled here),
+    then audit inconsistency (10), insufficient/unavailable audit evidence (11),
+    then strict integrity (12). Default compatibility mode requests no gate.
+    """
+    if fail_on not in (None, "inconsistent"):
+        raise ValueError("fail_on must be None or 'inconsistent'.")
+    audit = report.get("audit")
+    audit = audit if isinstance(audit, Mapping) else {}
+    integrity = normalize_integrity_evidence(report)
+    reasons: list[str] = []
+    exit_code = STREAM_EXIT_OK
+    if fail_on == "inconsistent":
+        verdict = audit.get("verdict")
+        available = audit.get("available")
+        if available is not True or verdict == "unavailable":
+            reasons.append("audit_unavailable")
+            exit_code = STREAM_EXIT_AUDIT_INSUFFICIENT
+        elif verdict == "inconsistent":
+            reasons.append("audit_inconsistent")
+            exit_code = STREAM_EXIT_AUDIT_INCONSISTENT
+        elif verdict != "consistent":
+            if (
+                verdict == "insufficient_evidence"
+                or audit.get("records_missing_logged_advantage", 0)
+                or audit.get("groups_missing_logged_advantage", 0)
+            ):
+                reasons.append("logged_advantage_or_audit_evidence_missing")
+            if verdict != "insufficient_evidence":
+                reasons.append("audit_not_consistent")
+            exit_code = STREAM_EXIT_AUDIT_INSUFFICIENT
+    if strict_integrity and integrity["status"] != INTEGRITY_VERIFIED:
+        reasons.append(
+            "integrity_failed" if integrity["status"] == INTEGRITY_FAILED else "integrity_unknown"
+        )
+        if exit_code == STREAM_EXIT_OK:
+            exit_code = STREAM_EXIT_INTEGRITY_GATE
+    requested = fail_on is not None or strict_integrity
+    return {
+        "fail_on": fail_on,
+        "strict_integrity": bool(strict_integrity),
+        "status": "not_requested" if not requested else "failed" if reasons else "passed",
+        "exit_code": exit_code,
+        "reasons": reasons,
+        "audit_verdict": audit.get("verdict"),
+        "integrity_status": integrity["status"],
+    }
+
+
 def stream_rollouts(
     input_paths: str | os.PathLike[str] | Sequence[str | os.PathLike[str]],
     *,
@@ -1315,6 +1907,8 @@ def stream_rollouts(
     title: str = "VeriRL Streaming Diagnostics",
     generated_at: str | None = None,
     temp_dir: str | os.PathLike[str] | None = None,
+    fail_on: str | None = None,
+    strict_integrity: bool = False,
 ) -> dict[str, Any]:
     """Read explicit ordered shards as one run and return a bounded report model."""
     if isinstance(input_paths, (str, os.PathLike)):
@@ -1325,6 +1919,8 @@ def stream_rollouts(
         raise ValueError("At least one explicit input shard is required.")
     if expected_shards is not None:
         require_integer(expected_shards, "expected_shards", minimum=1)
+    if fail_on not in (None, "inconsistent"):
+        raise ValueError("fail_on must be None or 'inconsistent'.")
     cfg = StreamingConfig() if config is None else config
     lim = StreamingLimits() if limits is None else limits
     labels = dict(case_labels or {})
@@ -1346,4 +1942,10 @@ def stream_rollouts(
         temp_parent=temp_dir,
     ) as engine:
         engine.run(paths)
-        return engine.finish()
+        report = engine.finish()
+    report["gates"] = evaluate_stream_gates(
+        report,
+        fail_on=fail_on,
+        strict_integrity=strict_integrity,
+    )
+    return report

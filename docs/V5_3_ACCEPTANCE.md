@@ -3,6 +3,26 @@
 Version `5.3.0` · 2027-01-02 · Local branch `feat/v5.3` · Base
 `feat/v5.3 @ 11a9f35`
 
+> **V5.3.1 evidence erratum (2027-01-02).** Two statements in this report
+> claimed that the SmolLM2-360M task reward was zero throughout. Independent,
+> read-only recomputation of all five original parquet files found four task
+> successes (`task_score = 1`) in 80 rows: `3, 1, 0, 0, 0` by step, an overall
+> task mean of `0.05`, and `11/20` all-wrong groups with auxiliary format
+> variance. The original files were not changed. The two affected statements
+> below are corrected inline; source hashes, every group's component rewards,
+> the standardisation check, and the recompute command are retained in
+> [the public-safe recomputation summary](../examples/v5_3_smollm2_recomputation.json)
+> and `scripts/audit_v5_3_external.py`. Trainer standardisation uses the
+> weighted reward `task_score + 0.25 * format_score`, sample standard deviation
+> (`ddof=1`), and TRL 0.29.1's hard-coded advantage denominator epsilon
+> `1e-4`; the independently recomputed logged advantages agree to
+> `7.885319397438195e-08`. `GRPOConfig.epsilon = 0.2` is a PPO clipping
+> parameter, not that denominator: substituting it produces a maximum
+> advantage deviation of `0.9218779160426214`. The trainer-state `reward`
+> field is the unweighted sum of reward-function outputs and is checked
+> separately. This correction does not change the V5.3 files, the earlier
+> all-zero SmolLM2-135M runs, or the no-real-verl limitation.
+
 ## 1. Verdict
 
 **Accepted for the V5.3 measured scope.** The release provides an explicit
@@ -56,7 +76,11 @@ that one model is better than another.
   parameters.
 - Result: 80 exported rows, 80 sidecar rows, 20 complete groups. Training
   elapsed `15.545658399991225 s`; peak allocated VRAM `1427.12060546875 MiB`.
-  Final-step format reward mean `0.1875`; task reward was zero throughout.
+  Final-step format reward mean `0.1875`; final-step task mean was `0.0`, but
+  task reward was not zero throughout. Task-success records by step were
+  `3, 1, 0, 0, 0` (`4/80`, overall task mean `0.05`), and `11/20` groups were
+  all-wrong with auxiliary format variance. See the erratum above and the
+  [recomputation summary](../examples/v5_3_smollm2_recomputation.json).
   This is a minimal compatibility run, not a model-quality result.
 - Native integrity: conversion verified all five parquet SHA-256 values and
   expected record counts, content/schedule provenance and the row sidecar;
@@ -349,10 +373,13 @@ The historical V5.2.1/V5.2/V5.1 wheels and examples remain unchanged.
   synthetic contract tests. The official rollout dump lacks native scalar
   advantages. No trainer-consistency or real-verl runtime claim.
 - **Non-Qwen TRL:** one real TRL `0.29.1` / SmolLM2-360M-Instruct shape on one
-  RTX 4070. Task reward was zero; evidence validates conversion/provenance
-  and arithmetic on real format-reward variation, not task learning or model
-  quality. Other models, TRL versions, datasets and training configs are not
-  generalized.
+  RTX 4070. Task reward was sparse rather than zero throughout: `4/80`
+  records succeeded, by step `3, 1, 0, 0, 0` (overall task mean `0.05`).
+  Evidence validates conversion/provenance, the
+  `task_score + 0.25 * format_score` standardisation and real format-reward
+  variation; it is not a
+  model-quality, task-learning or generalisation result. Other models, TRL
+  versions, datasets and training configs are not generalized.
 - **Scale:** performance was measured on one fixed synthetic shape with group
   size four and no spill. Oversized-group disk behavior is functionally
   tested, not throughput-benchmarked at million-row scale. The 10k/100k full
@@ -406,6 +433,10 @@ uv run --offline --no-sync python scripts/review_v5_1_1.py `
   --cli runs/v5_3/package_validation/venv_final/Scripts/verirl.exe `
   --python runs/v5_3/package_validation/venv_final/Scripts/python.exe `
   --expect-version 5.3.0 --report runs/v5_3/final_reports/review_v511_wheel.json
+
+uv run --offline --no-sync --with pyarrow==26.0.1 python scripts/audit_v5_3_external.py `
+  --input-dir runs/v5_3/external/smollm2_360m_trl_20g `
+  --out examples/v5_3_smollm2_recomputation.json
 ```
 
 Pressure generation/measurement/reconciliation:

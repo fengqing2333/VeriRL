@@ -17,6 +17,11 @@ CSS = r"""
 :root{--bg:#f4f7fb;--panel:#fff;--ink:#172033;--muted:#607089;--line:#dce4ef;--accent:#176b63;--warn:#ad5d00;--bad:#b42318;--good:#176b3a}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.5 "Segoe UI",Arial,sans-serif}header{background:#14263b;color:#fff;padding:22px 28px}header h1{margin:0;font-size:25px}header p{margin:5px 0 0;color:#c3d3e6}.wrap{max-width:1380px;margin:0 auto;padding:22px}.cards{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:12px}.card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:15px}.card .label{color:var(--muted);font-size:12px;text-transform:uppercase;letter-spacing:.04em}.card .value{font-size:23px;font-weight:700;margin-top:4px;overflow-wrap:anywhere}.panel{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:16px;margin-top:16px}.controls{display:flex;gap:10px;flex-wrap:wrap;align-items:end}.controls label{display:grid;gap:4px;font-size:12px;color:var(--muted)}input,select,button{font:inherit;padding:8px 10px;border:1px solid #aab8ca;border-radius:6px;background:#fff;color:var(--ink)}button{cursor:pointer}button:focus,input:focus,select:focus{outline:3px solid #8cc8ff;outline-offset:1px}.table-wrap{overflow:auto;margin-top:12px}table{width:100%;border-collapse:collapse;min-width:850px}th,td{padding:9px 10px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}th{font-size:12px;color:var(--muted);background:#f8fafc}td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}.mono{font-family:Consolas,monospace;overflow-wrap:anywhere}.badge{display:inline-block;padding:2px 7px;border-radius:999px;background:#e9f2f1;color:var(--accent);font-size:12px}.badge.critical{background:#fee9e7;color:var(--bad)}.badge.attention{background:#fff2df;color:var(--warn)}.verse{color:var(--muted);font-size:12px}.pager{display:flex;align-items:center;gap:10px;margin-top:10px}.detail h2{overflow-wrap:anywhere}.candidate{border:1px solid var(--line);border-radius:8px;padding:12px;margin-top:10px}.text-box{white-space:pre-wrap;overflow-wrap:anywhere;background:#f8fafc;padding:9px;border-radius:6px;margin-top:6px;max-height:260px;overflow:auto}.privacy-note{color:var(--muted);background:#f8fafc;padding:9px;border-radius:6px}.source{overflow-wrap:anywhere}.error{color:var(--bad);font-weight:700}@media(max-width:900px){.cards{grid-template-columns:repeat(2,minmax(0,1fr))}.wrap{padding:12px}header{padding:18px 14px}.controls label{width:100%}input,select{width:100%}#search{min-width:220px}}@media(max-width:430px){.cards{grid-template-columns:1fr}}
 """
 
+CSS += r"""
+.status-verified{color:var(--good);font-weight:700}.status-unknown{color:var(--warn);font-weight:700}.status-failed{color:var(--bad);font-weight:700}.gate-failed{color:var(--bad);font-weight:700}.gate-passed{color:var(--good);font-weight:700}
+#integrity-text,#gate-text{overflow-wrap:anywhere}
+"""
+
 JS = r"""
 (function(){
   "use strict";
@@ -44,10 +49,25 @@ JS = r"""
       ["Total |advantage|",fmt(data.total_abs_advantage,4)],
       ["Max advantage deviation",fmt(data.audit.max_abs_deviation,3)],
       ["Groups embedded",data.groups_displayed+" / "+data.total_groups],
-      ["Named cases truncated",String(data.case_selection.truncated_distinct_groups)]
+      ["Named cases truncated",String(data.case_selection.truncated_distinct_groups)],
+      ["Integrity status",data.integrity.status]
     ];
     for(const [label,value] of cards){const card=el("div","card");card.appendChild(el("div","label",label));card.appendChild(el("div","value",value));byId("summary-cards").appendChild(card);}
-    byId("integrity-text").textContent="Order verified: "+data.integrity.sorted_input_verified+"; contiguous complete groups: "+data.integrity.group_contiguity_verified+"; declared group sizes verified: "+data.integrity.declared_group_sizes_verified+"; schedule evidence: "+String(data.integrity.schedule_verified)+"; content complete: "+String(data.integrity.content_complete)+". Physical shard/line locations are retained in the embedded detail model.";
+    const dimensions=data.integrity.dimensions||{};
+    byId("integrity-text").textContent="Overall integrity: "+data.integrity.status+". Source completeness and observed-row arithmetic are separate. "+Object.entries(dimensions).map(([name,d])=>{const coverage=JSON.stringify(d.coverage||{});return name+"="+d.status+(d.applicable?"":" (not applicable)")+(d.reason_codes&&d.reason_codes.length?" ["+d.reason_codes.join(", ")+"]":"")+" coverage="+coverage;}).join(" · ");
+    const integrityBody=byId("integrity-body");
+    for(const [name,d] of Object.entries(dimensions)){
+      const tr=el("tr");
+      tr.appendChild(el("td","mono",name));
+      const status=el("td");const statusBadge=el("span","status-"+d.status,d.status);status.appendChild(statusBadge);tr.appendChild(status);
+      tr.appendChild(el("td",null,d.applicable?"yes":"no"));
+      tr.appendChild(el("td","mono",(d.reason_codes||[]).join(", ")||"—"));
+      tr.appendChild(el("td","mono",Object.entries(d.coverage||{}).map(([key,value])=>key+"="+String(value)).join("; ")));
+      integrityBody.appendChild(tr);
+    }
+    const gate=data.gates||{status:"not_requested",exit_code:0,reasons:[],fail_on:null,strict_integrity:false};
+    byId("gate-text").textContent=gate.status==="not_requested" ? "CI gate: not requested. This is the compatibility default; inspect audit verdict and integrity status before deciding to accept the run." : "CI gate: "+gate.status.toUpperCase()+" · exit "+gate.exit_code+" · reasons: "+((gate.reasons||[]).join(", ")||"none")+". The report was persisted before returning the gate exit code.";
+    byId("gate-text").className="verse "+(gate.status==="failed"?"gate-failed":gate.status==="passed"?"gate-passed":"");
     const sourceList=byId("source-list");
     for(const row of data.source.shards){sourceList.appendChild(el("div","mono",row.order+". "+row.name+" · "+row.records+" records ·"+row.bytes+" bytes"));}
     const search=byId("search"), severity=byId("severity"), pageSize=byId("page-size"), table=byId("group-body");
@@ -110,7 +130,7 @@ BODY = r"""
   <div id="summary-cards" class="cards"></div>
   <section class="panel"><h2>Groups and anomaly locator</h2><div class="controls"><label>Search groups, prompts, labels, signals<input id="search" type="search" placeholder="group id, prompt, case label, signal"></label><label>Severity<select id="severity"><option value="all">All</option><option value="critical">Critical</option><option value="attention">Attention</option><option value="review">Review</option><option value="normal">Normal</option></select></label><label>Page size<select id="page-size"><option>10</option><option selected>25</option><option>50</option></select></label></div><div id="filter-summary" class="verse"></div><div class="table-wrap"><table><thead><tr><th class="num">Step</th><th>Group</th><th>Observed signals</th><th class="num">Rows</th><th class="num">Task success</th><th class="num">Mean total</th><th class="num">Σ |advantage|</th><th>Inspect</th></tr></thead><tbody id="group-body"></tbody></table></div><div class="pager"><button id="previous" type="button">Previous</button><span id="page-info"></span><button id="next" type="button">Next</button></div></section>
   <section id="group-detail" class="panel detail" hidden><div class="controls"><h2 id="detail-title"></h2><button id="close-detail" type="button">Close detail · Esc</button></div><p id="detail-summary" class="verse"></p><p id="detail-signals" class="verse"></p><p id="audit-reason" class="verse"></p><div id="candidate-body"></div></section>
-  <section class="panel"><h2>Integrity and evidence</h2><p id="integrity-text"></p><h3>Explicit input shards</h3><div id="source-list"></div><p class="verse">Aggregates cover all rows. This report embeds only explicitly bounded group/candidate detail. Scalar advantages are not gradients, token losses, intent, or reward-hacking proof.</p></section>
+  <section class="panel"><h2>Integrity and evidence</h2><p id="gate-text" class="verse"></p><p id="integrity-text"></p><div class="table-wrap"><table><thead><tr><th>Dimension</th><th>Status</th><th>Applicable</th><th>Reason codes</th><th>Evidence coverage</th></tr></thead><tbody id="integrity-body"></tbody></table></div><h3>Explicit input shards</h3><div id="source-list"></div><p class="verse">Aggregates cover all rows. This report embeds only explicitly bounded group/candidate detail. Scalar advantages are not gradients, token losses, intent, or reward-hacking proof.</p></section>
 </div>
 """
 
@@ -153,13 +173,22 @@ def export_stream_report(
     protected_inputs: PathEntries | None = None,
 ) -> Path:
     """Validate, preflight and atomically write the HTML and optional JSON."""
-    ensure_safe_output_paths(protected_inputs, {"--out": output_path, "--json": json_path})
+    try:
+        ensure_safe_output_paths(protected_inputs, {"--out": output_path, "--json": json_path})
+    except (ValueError, TypeError):
+        raise ValueError(
+            "unsafe streaming output path: --out or --json conflicts with a protected "
+            "input or another output; no files were written."
+        ) from None
     document = render_stream_html(data)
     json_text = None
     if json_path is not None:
         validate_finite_tree(data, context="streaming JSON")
         json_text = json.dumps(data, ensure_ascii=False, allow_nan=False, indent=2) + "\n"
-    if json_path is not None and json_text is not None:
-        atomic_write_text(json_path, json_text)
-    atomic_write_text(output_path, document)
+    try:
+        if json_path is not None and json_text is not None:
+            atomic_write_text(json_path, json_text)
+        atomic_write_text(output_path, document)
+    except OSError:
+        raise OSError("Unable to write the streaming report output.") from None
     return Path(output_path)

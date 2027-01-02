@@ -1,12 +1,49 @@
 # VeriRL
 
-**Current release** `v5.3.0` · [V5.3 Acceptance](docs/V5_3_ACCEPTANCE.md) · [V5.3 Streaming Guide](docs/V5_3_STREAMING_GUIDE.md) · [V5.3 Validation](docs/V5_3_VALIDATION.md) · [V5.2.1 Reliability Acceptance](docs/V5_2_1_ACCEPTANCE.md) · [V5.2 Workbench Guide](docs/V5_2_WORKBENCH_GUIDE.md) · [V5.2 Acceptance](docs/V5_2_ACCEPTANCE.md) · [V5.1.1 Acceptance](docs/V5_1_1_ACCEPTANCE.md) · [V5.1 Guide](docs/V5_1_TRL_GUIDE.md) · [V5.1 Validation](docs/V5_1_VALIDATION.md) · [V5.1 Acceptance](docs/V5_1_ACCEPTANCE.md) · [V5.0 Guide](docs/V5_trl_GUIDE.md) · [V4.5 Guide](docs/V4_5_GUIDE.md) · [V4.5 Acceptance](docs/V4_5_ACCEPTANCE.md) · [v4.0 Research Report](docs/EXPERIMENTS_V4.md) · [v4.3 Pre-Registered Protocol](docs/V4_PROTOCOL.md) · [v4 Proposal (中文)](docs/ROADMAP_V4.md) · [v3.0 Report](docs/EXPERIMENTS_V3.md) · [v3.2 Protocol](docs/V3_PROTOCOL.md) · [v2.1 Report](docs/EXPERIMENTS_V2_1.md) · [v2.0 Report](docs/EXPERIMENTS_V2.md) · [v1.0 Report](docs/EXPERIMENTS.md)
+**Current release** `v5.3.1` · [V5.3.1 Acceptance](docs/V5_3_1_ACCEPTANCE.md) · [V5.3 Acceptance](docs/V5_3_ACCEPTANCE.md) · [V5.3 Streaming Guide](docs/V5_3_STREAMING_GUIDE.md) · [V5.3 Validation](docs/V5_3_VALIDATION.md) · [V5.2.1 Reliability Acceptance](docs/V5_2_1_ACCEPTANCE.md) · [V5.2 Workbench Guide](docs/V5_2_WORKBENCH_GUIDE.md) · [V5.2 Acceptance](docs/V5_2_ACCEPTANCE.md) · [V5.1.1 Acceptance](docs/V5_1_1_ACCEPTANCE.md) · [V5.1 Guide](docs/V5_1_TRL_GUIDE.md) · [V5.1 Validation](docs/V5_1_VALIDATION.md) · [V5.1 Acceptance](docs/V5_1_ACCEPTANCE.md) · [V5.0 Guide](docs/V5_trl_GUIDE.md) · [V4.5 Guide](docs/V4_5_GUIDE.md) · [V4.5 Acceptance](docs/V4_5_ACCEPTANCE.md) · [v4.0 Research Report](docs/EXPERIMENTS_V4.md) · [v4.3 Pre-Registered Protocol](docs/V4_PROTOCOL.md) · [v4 Proposal (中文)](docs/ROADMAP_V4.md) · [v3.0 Report](docs/EXPERIMENTS_V3.md) · [v3.2 Protocol](docs/V3_PROTOCOL.md) · [v2.1 Report](docs/EXPERIMENTS_V2_1.md) · [v2.0 Report](docs/EXPERIMENTS_V2.md) · [v1.0 Report](docs/EXPERIMENTS.md)
 
 **Framework-agnostic RLVR Reward Hacking Diagnostics, Pluggable Verifier/Evaluator Auditing, and Transparent Single-GPU PyTorch Post-Training.**
 
 **VeriRL** is a lightweight, white-box toolkit for **Reinforcement Learning with Verifiable Rewards (RLVR)** — designed to run diagnostics and verifier audits on **pure CPU** (zero GPU/PyTorch required) and full **SFT / Online DPO / GRPO / Dr.GRPO / Correctness-Aware GRPO** post-training on a single consumer **12 GB GPU (RTX 4070)**.
 
-## What's New in V5.3.0
+## What's New in V5.3.1
+
+- **Source completeness is no longer implied by observed arithmetic**:
+  `verirl stream` now reports separate `verified`, `unknown`, or `failed`
+  evidence for input order, group contiguity, run identity, optional run
+  configuration fingerprints, shard membership/order/count, declared group
+  sizes, and native schedule/content provenance. Each dimension carries stable
+  reason codes and coverage counts. Legacy boolean fields are true only for
+  verified evidence; old reports without the new dimensions are read as
+  `unknown`, never promoted.
+- **Fail-closed merge boundaries**: conflicting `metadata.run_id` or
+  `metadata.run_config_fingerprint` values, mixed shard indices, reversed,
+  duplicate, missing or out-of-range declared shards, count conflicts, empty
+  shards, conflicting group sizes and declared short groups are refused before
+  report export. Undeclared single-file logs remain readable, but cannot claim
+  verified completeness. A four-record group reduced to three undeclared equal
+  rows may have zero observed advantages and a consistent row audit while its
+  integrity remains `unknown`; a declared four-row group with three rows fails.
+- **CI can act on the result**: `--fail-on inconsistent` gates the numeric
+  audit and `--strict-integrity` requires every applicable integrity dimension
+  to be verified. Reports are written before gate exits 10 (inconsistent),
+  11 (insufficient/unavailable audit evidence), or 12 (unknown/failed
+  integrity). Structural/IO/parameter failures are 3/4/2 and write no report.
+  Default behavior remains exit 0 after a successfully written report.
+- **Corrected real-data record**: independent recomputation of all five native
+  SmolLM2-360M TRL parquet files shows `4/80` task successes by step
+  `3, 1, 0, 0, 0`, overall task mean `0.05`, and `11/20` all-wrong groups with
+  auxiliary variance. The earlier "zero task reward throughout" wording is
+  corrected. Weighted reward `task_score + 0.25 * format_score`, sample
+  standard deviation and the inspected TRL 0.29.1 advantage epsilon `1e-4`
+  reproduce logged advantages to `7.885319397438195e-08`. See the
+  [public-safe recomputation summary](examples/v5_3_smollm2_recomputation.json)
+  and [correction note](docs/V5_3_ACCEPTANCE.md).
+
+See the [V5.3.1 acceptance report](docs/V5_3_1_ACCEPTANCE.md) and the
+standalone [counterexample review](scripts/review_v5_3_1.py).
+
+### V5.3.0 capabilities (retained)
 
 - **Scale without loading the whole run**: `verirl stream` is a bounded-memory,
   fail-closed alternative for standard JSONL training logs. It validates
