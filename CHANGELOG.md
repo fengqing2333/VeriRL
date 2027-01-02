@@ -2,6 +2,72 @@
 
 All notable changes to `VeriRL` will be documented in this file.
 
+## [5.2.0] - 2027-01-02
+
+### Added
+- **Single-file offline interactive workbench**:
+  - New `verirl visualize` command and Python API (`WorkbenchExperiment`,
+    `WorkbenchLimits`, `build_workbench_data`, `render_workbench_html`,
+    `export_workbench_html`) produce one self-contained HTML document with
+    inline CSS/JavaScript/data. No server, CDN, telemetry, runtime network,
+    or optional web dependency is used.
+  - Eight linked views cover training-health triage, reward components and
+    trends, GRPO advantage distribution, all-wrong/abnormal group locator,
+    candidate responses/rewards/advantages/source lines, behavior degradation,
+    data integrity/numeric audit, multi-experiment comparison, and observed
+    historical V4 policy transitions.
+  - Custom native SVG line/bar charts, equivalent tables, group/candidate
+    detail, search, step/signal filters, sorting, pagination, experiment and
+    component selectors, keyboard shortcuts, responsive narrow layout, and
+    explicit empty/unavailable states.
+  - Backend-only statistics: shared scalar normalization, histogram bins,
+    quantiles, health decisions, comparison deltas, action transitions,
+    bounded lists, and displayed/total counts are all computed before export.
+    Frontend JavaScript only renders/filters/paginates supplied models.
+- **Privacy and untrusted-log security**:
+  - Default export embeds no prompt/completion text and strips absolute paths,
+    non-allowlisted metadata, and source report paths.
+  - Explicit `--include-samples` / `--sample-experiment` embeds bounded,
+    lightly redacted excerpts (paths, URLs, secrets, emails, tokens, private
+    key blocks, long hex identifiers); report states sanitization is
+    best-effort, not a privacy guarantee.
+  - All data is strict finite JSON, embedded with HTML-significant characters
+    and line-separator characters escaped. The DOM renderer uses
+    `textContent`/SVG text nodes; CSP uses hashes for the only style/script
+    blocks, `default-src 'none'`, `connect-src 'none'`, and blocks external
+    images/frames/workers/forms.
+- **Observed V4 policy comparison**:
+  - Accepts a real V4 policy report and renders backend-computed matched
+    pairs, baseline/candidate correctness, correct→wrong and wrong→correct,
+    complete action-transition matrix, loss/gain breakdown, coverage,
+    reported interval, warnings, hypotheses, and explicitly selected sanitized
+    samples. Missing reports are shown as unavailable, never fabricated.
+  - The bundled real report uses V4.5 policy evidence: 750 matched pairs,
+    221→87 correct, 151 correct→wrong, 17 wrong→correct, and a 750-pair action
+    matrix; it is explicitly a frozen BFCL simple adapter subset result, not
+    an official leaderboard score.
+- **Real A/M094 evidence**:
+  - The real TRL A workbench labels step 22 / `gen_b00021_g0001` as M094:
+    four zero-task-reward candidates, two with positive scalar recomputed and
+    logged advantages (+0.8654258), source lines 341–344. Scope labels retain
+    that these are observed scalar reward-shaping signals, not gradients,
+    intent, or reward-hacking verdicts.
+- **Bounded large-log reports**:
+  - Aggregates always cover every input row. Group summaries default to at
+    most 500 prioritized groups (explicit labels retained first), candidate
+    details at most 50/group, policy samples at most 12, and issue source-line
+    lists at most 80; every bound reports displayed and total counts.
+  - Added `scripts/benchmark_v5_2.py` and real Chrome DevTools Protocol
+    verification script `scripts/browser_verify_v5_2.mjs`: actual file open,
+    network offline emulation, CSP/runtime errors, DOM/data equality,
+    keyboard/search/filter/pagination/experiment interactions, mobile
+    overflow, XSS literal rendering, and screenshots.
+- **Packaging and documentation**:
+  - README, workbench guide, acceptance report, synthetic/real distributable
+    HTML examples, final wheel, clean-environment generation, regression,
+    historical CLI, performance/memory/page-load evidence, privacy and wheel
+    scans. No V5.3 work was started.
+
 ## [5.1.1] - 2027-01-02
 
 ### Fixed

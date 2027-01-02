@@ -1,12 +1,55 @@
 # VeriRL
 
-**Current release** `v5.1.1` · [V5.1.1 Acceptance](docs/V5_1_1_ACCEPTANCE.md) · [V5.1 Guide](docs/V5_1_TRL_GUIDE.md) · [V5.1 Validation](docs/V5_1_VALIDATION.md) · [V5.1 Acceptance](docs/V5_1_ACCEPTANCE.md) · [V5.0 Guide](docs/V5_trl_GUIDE.md) · [V4.5 Guide](docs/V4_5_GUIDE.md) · [V4.5 Acceptance](docs/V4_5_ACCEPTANCE.md) · [v4.0 Research Report](docs/EXPERIMENTS_V4.md) · [v4.3 Pre-Registered Protocol](docs/V4_PROTOCOL.md) · [v4 Proposal (中文)](docs/ROADMAP_V4.md) · [v3.0 Report](docs/EXPERIMENTS_V3.md) · [v3.2 Protocol](docs/V3_PROTOCOL.md) · [v2.1 Report](docs/EXPERIMENTS_V2_1.md) · [v2.0 Report](docs/EXPERIMENTS_V2.md) · [v1.0 Report](docs/EXPERIMENTS.md)
+**Current release** `v5.2.0` · [V5.2 Workbench Guide](docs/V5_2_WORKBENCH_GUIDE.md) · [V5.2 Acceptance](docs/V5_2_ACCEPTANCE.md) · [V5.1.1 Acceptance](docs/V5_1_1_ACCEPTANCE.md) · [V5.1 Guide](docs/V5_1_TRL_GUIDE.md) · [V5.1 Validation](docs/V5_1_VALIDATION.md) · [V5.1 Acceptance](docs/V5_1_ACCEPTANCE.md) · [V5.0 Guide](docs/V5_trl_GUIDE.md) · [V4.5 Guide](docs/V4_5_GUIDE.md) · [V4.5 Acceptance](docs/V4_5_ACCEPTANCE.md) · [v4.0 Research Report](docs/EXPERIMENTS_V4.md) · [v4.3 Pre-Registered Protocol](docs/V4_PROTOCOL.md) · [v4 Proposal (中文)](docs/ROADMAP_V4.md) · [v3.0 Report](docs/EXPERIMENTS_V3.md) · [v3.2 Protocol](docs/V3_PROTOCOL.md) · [v2.1 Report](docs/EXPERIMENTS_V2_1.md) · [v2.0 Report](docs/EXPERIMENTS_V2.md) · [v1.0 Report](docs/EXPERIMENTS.md)
 
 **Framework-agnostic RLVR Reward Hacking Diagnostics, Pluggable Verifier/Evaluator Auditing, and Transparent Single-GPU PyTorch Post-Training.**
 
 **VeriRL** is a lightweight, white-box toolkit for **Reinforcement Learning with Verifiable Rewards (RLVR)** — designed to run diagnostics and verifier audits on **pure CPU** (zero GPU/PyTorch required) and full **SFT / Online DPO / GRPO / Dr.GRPO / Correctness-Aware GRPO** post-training on a single consumer **12 GB GPU (RTX 4070)**.
 
-## What's New in V5.1.1
+## What's New in V5.2.0
+
+- **Use it as a standalone offline workbench**: `verirl visualize` turns
+  canonical rollout logs into **one shareable HTML file** with no server, CDN,
+  telemetry, runtime network request, or optional browser dependency. Open
+  [the real seven-experiment report](examples/v5_2_real_workbench.html) or
+  [the explicitly synthetic report](examples/v5_2_synthetic_workbench.html)
+  directly in a browser.
+- **From anomaly overview to exact evidence**: training-health triage, reward
+  component trends, recomputed GRPO advantage distribution, all-wrong/abnormal
+  group locator, searchable/filterable/sortable group table, candidate reward
+  and advantage detail, and source lines. The real A report labels M094
+  (step 22, `gen_b00021_g0001`): four task failures with two positive
+  advantages. Interactive charts have equivalent tables, pagination,
+  keyboard shortcuts, and a narrow-screen layout.
+- **Backend-computed, not frontend-guessed**: diagnostics, shared
+  normalization, histogram bins, quantiles, health decisions, comparison
+  deltas, anomaly labels, V4 transitions, and displayed/total bounds are all
+  computed before HTML export. The browser only renders, filters, sorts, and
+  paginates supplied records; missing metrics stay explicitly `N/A`.
+- **Privacy and safe rendering by default**: no prompt/completion text and no
+  absolute paths are embedded by default. Explicit sanitized samples are
+  bounded and lightly redacted. Strict JSON is escaped for HTML and rendered
+  through DOM text nodes; CSP hashes the only style/script blocks and forbids
+  all connections. A malicious synthetic probe is verified in a real browser.
+- **Observed V4 behavior and multi-experiment comparison**: the report can
+  load a real V4 policy JSON and show correct→wrong (151), wrong→correct (17),
+  and the full action transition matrix for 750 matched V4.5 pairs; the scope
+  is frozen BFCL simple adapter evidence, not an official leaderboard score.
+  Multiple experiments render backend-computed metrics, deltas, and scope
+  warnings for different row counts/normalizations.
+- **Bounded large logs**: aggregate statistics cover every row; detail is
+  explicitly capped and labeled (500 prioritized groups, 50 candidates/group,
+  80 issue lines by default). On explicitly synthetic 100k-row logs, report
+  generation took **91.76 s**, produced an **11.31 MB** HTML file, and peaked at
+  **1.09 GiB** process working set; real headless Chrome parsed/rendered it in
+  **41.3 ms** workbench startup (182.5 ms DOMContentLoaded) while displaying
+  500 prioritized groups out of 25,000 and all aggregate statistics. See the
+  workbench guide for exact limits, commands, and page-security verification.
+
+See the [V5.2 Workbench Guide](docs/V5_2_WORKBENCH_GUIDE.md) and
+[V5.2 Acceptance](docs/V5_2_ACCEPTANCE.md).
+
+### V5.1.1 reliability capabilities
 
 - **Fail-closed native integrity**: provenance manifests now verify exported
   row counts and SHA-256 or raw parquet file sets/each digest/total rows.
@@ -88,6 +131,35 @@ uv sync --dev --extra train
 ## Quickstart
 
 All `v45_*` and `v5_generic_*` fixtures are explicitly synthetic. `examples/v5_trl_math_native.jsonl` and the `v5_1_*` rollouts are value-preserving/canonical exports of real local TRL runs on authored public math tasks; they are not synthetic framework output. See their [V5 manifest](examples/v5_trl_math_manifest.json) and [V5.1 manifest](examples/v5_1_trl_math_100g_manifest.json).
+
+### 0.01 V5.2 Offline Interactive Workbench
+
+```powershell
+uv run verirl visualize `
+  --experiment "Synthetic=examples/sample_hacking_rollouts.jsonl" `
+  --eps 0.0001 --std-ddof 1 `
+  --out runs/v52_demo/synthetic_workbench.html `
+  --json runs/v52_demo/synthetic_workbench.json
+```
+
+Open the HTML directly (for example `start runs/v52_demo/synthetic_workbench.html`).
+It runs entirely from that one file. To attach a real traceable case and a V4
+policy report:
+
+```powershell
+uv run verirl visualize `
+  --experiment "A=examples/v5_1_trl_math_100g_rollouts.jsonl" `
+  --eps 0.0001 --std-ddof 1 --normalization group `
+  --case-label "M094=22:gen_b00021_g0001" `
+  --policy-report runs/v4_5/policy/bfcl_simple_report.json `
+  --out runs/v52_demo/real_workbench.html
+```
+
+Responses stay hidden by default. Add `--include-samples` (or
+`--sample-experiment A`) only when bounded, lightly redacted prompt/completion
+excerpts are explicitly wanted. The bundled [real workbench](examples/v5_2_real_workbench.html)
+was generated with explicit A samples; the [synthetic workbench](examples/v5_2_synthetic_workbench.html)
+keeps the default privacy mode.
 
 ### 0. V5 Native TRL Workflow (CPU, bundled public sample)
 

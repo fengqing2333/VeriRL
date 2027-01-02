@@ -3,7 +3,7 @@ from verirl.cli import build_parser, main
 
 
 def test_version_string() -> None:
-    assert __version__ == "5.1.1"
+    assert __version__ == "5.2.0"
 
 
 def test_cli_help_path_and_subcommands() -> None:
@@ -17,6 +17,7 @@ def test_cli_help_path_and_subcommands() -> None:
         "train",
         "compare",
         "audit-advantages",
+        "visualize",
         "plugins",
     ):
         if cmd == "train":
@@ -27,6 +28,8 @@ def test_cli_help_path_and_subcommands() -> None:
             args = ["eval", "preds.jsonl", "--tasks", "tasks.jsonl"]
         elif cmd == "plugins":
             args = ["plugins"]
+        elif cmd == "visualize":
+            args = ["visualize", "sample.jsonl", "--out", "report.html"]
         else:
             args = [cmd, "sample.jsonl"]
         parsed = parser.parse_args(args)

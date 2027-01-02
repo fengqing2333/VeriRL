@@ -25,6 +25,7 @@ from verirl.diagnostics import (
     write_advantage_audit,
     write_report,
 )
+from verirl.numerics import strict_json_loads
 from verirl.policy_compare import (
     PolicyCompareConfig,
     compare_policy_files,
@@ -47,6 +48,12 @@ from verirl.verifiers import (
     load_predictions,
     load_task_examples,
     write_eval_report,
+)
+from verirl.visualization import (
+    WorkbenchExperiment,
+    WorkbenchLimits,
+    build_workbench_data,
+    export_workbench_html,
 )
 
 
@@ -406,6 +413,89 @@ def build_parser() -> argparse.ArgumentParser:
         help="List registered verifier plugins, supported recipes, strict modes, and aggregators.",
     )
 
+    visual_parser = subparsers.add_parser(
+        "visualize",
+        help="Build a single-file offline interactive HTML diagnostic workbench.",
+    )
+    visual_parser.add_argument(
+        "rollouts",
+        nargs="*",
+        help="Canonical rollout JSONL file(s); labels default to file stems.",
+    )
+    visual_parser.add_argument(
+        "--experiment",
+        action="append",
+        default=[],
+        metavar="LABEL=PATH",
+        help="Explicitly labeled rollout input; repeatable.",
+    )
+    visual_parser.add_argument("--out", required=True, help="Output offline HTML report path.")
+    visual_parser.add_argument(
+        "--json",
+        dest="json_out",
+        default=None,
+        help="Optional backend workbench model JSON path (separate from the HTML).",
+    )
+    visual_parser.add_argument(
+        "--title",
+        default="VeriRL Diagnostic Workbench",
+        help="Report title.",
+    )
+    visual_parser.add_argument(
+        "--normalization",
+        choices=["group", "batch", "none"],
+        default="group",
+        help="Default advantage normalization for all experiments (default: group).",
+    )
+    visual_parser.add_argument(
+        "--experiment-normalization",
+        action="append",
+        default=[],
+        metavar="LABEL=MODE",
+        help="Per-experiment normalization override; repeatable.",
+    )
+    visual_parser.add_argument("--eps", type=float, default=1e-8)
+    visual_parser.add_argument("--std-ddof", type=int, choices=[0, 1], default=0)
+    visual_parser.add_argument("--tolerance", type=float, default=1e-5)
+    visual_parser.add_argument(
+        "--conversion-report",
+        action="append",
+        default=[],
+        metavar="LABEL=PATH",
+        help="Conversion report JSON whose provenance should be shown; repeatable.",
+    )
+    visual_parser.add_argument(
+        "--policy-report",
+        default=None,
+        help="Observed V4 policy comparison JSON; unavailable transitions are not fabricated.",
+    )
+    visual_parser.add_argument(
+        "--case-label",
+        action="append",
+        default=[],
+        metavar="NAME=GROUP_OR_STEP:GROUP",
+        help="Attach a display label such as M094 to one exact group; repeatable.",
+    )
+    visual_parser.add_argument(
+        "--include-samples",
+        action="store_true",
+        help="Embed bounded, lightly redacted prompt/completion excerpts.",
+    )
+    visual_parser.add_argument(
+        "--sample-experiment",
+        action="append",
+        default=[],
+        help=(
+            "Restrict explicit sample embedding to this experiment label; repeatable. "
+            "Implies explicit sample selection."
+        ),
+    )
+    visual_parser.add_argument("--max-detail-groups", type=int, default=500)
+    visual_parser.add_argument("--max-candidates-per-group", type=int, default=50)
+    visual_parser.add_argument("--max-policy-samples", type=int, default=12)
+    visual_parser.add_argument("--max-source-lines-per-issue", type=int, default=80)
+    visual_parser.add_argument("--histogram-bins", type=int, default=24)
+
     return parser
 
 
@@ -546,6 +636,149 @@ def _cmd_audit_advantages(args: argparse.Namespace) -> int:
     if args.out is None:
         print(markdown, end="")
     return 0 if report.passed is True else 1
+
+
+def _named_cli_pairs(items: Sequence[str], option: str) -> list[tuple[str, str]]:
+    pairs: list[tuple[str, str]] = []
+    for item in items:
+        if "=" not in item:
+            raise ValueError(f"{option} must be LABEL=VALUE, got {item!r}.")
+        label, value = item.split("=", 1)
+        if not label.strip() or not value:
+            raise ValueError(f"{option} requires a non-empty label and value: {item!r}.")
+        pairs.append((label, value))
+    return pairs
+
+
+def _cmd_visualize(args: argparse.Namespace) -> int:
+    try:
+        entries: list[tuple[str, Path]] = []
+        for index, raw_path in enumerate(args.rollouts):
+            path = Path(raw_path)
+            entries.append((path.stem or f"Experiment {index + 1}", path))
+        entries.extend(
+            (label, Path(path))
+            for label, path in _named_cli_pairs(args.experiment, "--experiment")
+        )
+        if not entries:
+            raise ValueError(
+                "visualize requires at least one rollout file or --experiment LABEL=PATH."
+            )
+        labels = [label for label, _ in entries]
+        if len(set(labels)) != len(labels):
+            raise ValueError("Experiment labels must be unique.")
+        normalization_overrides: dict[str, str] = {}
+        for label, mode in _named_cli_pairs(
+            args.experiment_normalization, "--experiment-normalization"
+        ):
+            if label in normalization_overrides:
+                raise ValueError(f"Duplicate normalization override for {label!r}.")
+            if label not in labels:
+                raise ValueError(
+                    f"Normalization override refers to unknown experiment {label!r}."
+                )
+            normalization_overrides[label] = mode
+        conversion_paths = dict(
+            _named_cli_pairs(args.conversion_report, "--conversion-report")
+        )
+        unknown_conversion = set(conversion_paths) - set(labels)
+        if unknown_conversion:
+            raise ValueError(
+                "Conversion reports refer to unknown experiment labels: "
+                f"{sorted(unknown_conversion)}."
+            )
+        case_labels: dict[str, str] = {}
+        for name, spec in _named_cli_pairs(args.case_label, "--case-label"):
+            if name in case_labels:
+                raise ValueError(f"Duplicate case label {name!r}.")
+            case_labels[name] = spec
+        experiments: list[WorkbenchExperiment] = []
+        for label, path in entries:
+            records = load_rollouts(path)
+            conversion_provenance = None
+            if label in conversion_paths:
+                conversion_payload = strict_json_loads(
+                    Path(conversion_paths[label]).read_text(encoding="utf-8")
+                )
+                if not isinstance(conversion_payload, dict):
+                    raise ValueError(
+                        f"Conversion report for {label!r} must be a JSON object."
+                    )
+                provenance = conversion_payload.get("provenance")
+                conversion_provenance = provenance if isinstance(provenance, dict) else None
+            experiments.append(
+                WorkbenchExperiment(
+                    label=label,
+                    records=records,
+                    normalization=normalization_overrides.get(label, args.normalization),
+                    eps=args.eps,
+                    std_ddof=args.std_ddof,
+                    tolerance=args.tolerance,
+                    config_source="cli:visualize",
+                    source_name=path.name,
+                    conversion_provenance=conversion_provenance,
+                )
+            )
+        policy_report = None
+        if args.policy_report is not None:
+            payload = strict_json_loads(Path(args.policy_report).read_text(encoding="utf-8"))
+            if not isinstance(payload, dict):
+                raise ValueError("--policy-report must contain a JSON object.")
+            policy_report = payload
+        limits = WorkbenchLimits(
+            max_detail_groups=args.max_detail_groups,
+            max_candidates_per_group=args.max_candidates_per_group,
+            max_policy_samples=args.max_policy_samples,
+            max_source_lines_per_issue=args.max_source_lines_per_issue,
+            histogram_bins=args.histogram_bins,
+        )
+        data = build_workbench_data(
+            experiments,
+            eps=args.eps,
+            std_ddof=args.std_ddof,
+            tolerance=args.tolerance,
+            include_samples=args.include_samples,
+            sample_experiments=args.sample_experiment,
+            case_labels=case_labels,
+            policy_report=policy_report,
+            policy_source_name=(
+                None if args.policy_report is None else Path(args.policy_report).name
+            ),
+            limits=limits,
+            title=args.title,
+            config_source="cli:visualize",
+        )
+        target = export_workbench_html(data, args.out, json_path=args.json_out)
+    except (
+        OSError,
+        RolloutValidationError,
+        ValueError,
+        TypeError,
+        OverflowError,
+    ) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    print(
+        f"Wrote offline workbench {target} ({target.stat().st_size} bytes, "
+        f"{len(data['experiments'])} experiment(s), {data['version']})."
+    )
+    for experiment in data["experiments"]:
+        print(
+            f"  {experiment['id']}: {experiment['label']} "
+            f"· {experiment['overview']['total_records']} records · "
+            f"{experiment['groups_displayed']}/{experiment['groups_total']} groups embedded "
+            f"· {experiment['health']['status']}"
+        )
+    print(
+        "Privacy: "
+        + (
+            "bounded sanitized samples explicitly enabled"
+            if data["privacy"]["include_samples"]
+            else "prompt/response text hidden by default"
+        )
+        + "; absolute paths are not embedded."
+    )
+    return 0
 
 
 def _cmd_eval(args: argparse.Namespace) -> int:
@@ -731,6 +964,9 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.command == "audit-advantages":
         return _cmd_audit_advantages(args)
+
+    if args.command == "visualize":
+        return _cmd_visualize(args)
 
     if args.command == "eval":
         return _cmd_eval(args)
