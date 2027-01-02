@@ -26,17 +26,13 @@ from collections import defaultdict
 from collections.abc import Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-import torch
-import torch.nn as nn
-import torch.nn.functional as F
-
-from verirl.rollout.logprobs import (
-    compute_position_ids,
-    forward_causal_lm_logits,
-)
 from verirl.verifiers.base import TaskExample
+
+if TYPE_CHECKING:
+    import torch
+    import torch.nn as nn
 
 ACTION_PREFIXES_V3: dict[str, str] = {
     "call": "<tool_call>\n",
@@ -153,6 +149,11 @@ def compute_action_prefix_logprobs_tensor(
       - ``mean_logps``: ``Tensor[B, 3]`` length-normalized ``sum_logps / len(prefix)``
       - ``prefix_lengths``: ``dict[action, int]``
     """
+    import torch
+    import torch.nn.functional as F
+
+    from verirl.rollout.logprobs import compute_position_ids, forward_causal_lm_logits
+
     if not prompts:
         raise ValueError("prompts must be non-empty.")
 
@@ -300,6 +301,8 @@ def compute_paired_action_margin_loss(
     ``L_margin = mean(max(0, m - (s(complete) - s(missing))))``
     where ``s(x) = log P(<tool_call>\\n | x) - log P(<clarify>\\n | x)``.
     """
+    import torch.nn.functional as F
+
     if len(complete_prompts) != len(missing_prompts) or not complete_prompts:
         raise ValueError("complete_prompts and missing_prompts must have equal non-zero length.")
 
@@ -352,6 +355,9 @@ def compute_action_ce_loss(
     bf16: bool = False,
 ) -> tuple[torch.Tensor, dict[str, float]]:
     """Matched-supervision 3-way Action Cross-Entropy over ``{call, clarify, refuse}`` prefixes."""
+    import torch
+    import torch.nn.functional as F
+
     if len(prompts) != len(expected_actions) or not prompts:
         raise ValueError("prompts and expected_actions must have equal non-zero length.")
     action_to_idx = {a: i for i, a in enumerate(ACTION_ORDER_V3)}
@@ -400,6 +406,8 @@ def generate_with_action_bias(
       3. Condition on ``prompt + ACTION_PREFIXES_V3[a*]`` and greedily generate the rest.
       4. Return complete ``ACTION_PREFIXES_V3[a*] + continuation`` for strict evaluation.
     """
+    import torch
+
     scores = (
         list(precomputed_scores)
         if precomputed_scores is not None

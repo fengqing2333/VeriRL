@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>VeriRL V5.4 synthetic quickstart</title>
+<style>
+body{margin:0;background:#f4f7fb;color:#172033;font:16px/1.55 "Segoe UI",Arial,sans-serif}
+main{max-width:900px;margin:0 auto;padding:32px 22px}h1{font-size:30px;margin:0 0 8px}
+p{color:#40506a}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:14px;margin:22px 0}
+.card{background:white;border:1px solid #dce4ef;border-radius:12px;padding:18px}a{color:#176b63;font-weight:600}
+.note{background:#eef5f4;border-left:4px solid #176b63;padding:12px 15px;border-radius:6px}
+code{overflow-wrap:anywhere}table{border-collapse:collapse;width:100%;background:white}th,td{padding:9px;border:1px solid #dce4ef;text-align:left}
+</style></head><body><main>
+<h1>VeriRL V5.4 synthetic quickstart</h1>
+<p>Five single-file offline reports, generated entirely from synthetic rows. No server, CDN, telemetry or network request is needed.</p>
+<div class="note">This is a demo of diagnostic mechanics, not real training evidence. Open a report, use <b>Inspect</b> on a group, then compare the logged and recomputed scalar advantages and the source lines.</div>
+<div class="grid">
+<div class="card"><a href="math.html">Math sample report</a><p>Two synthetic groups; one all-wrong group has format-reward variance.</p></div>
+<div class="card"><a href="tool_calls.html">Tool-call sample report</a><p>Two synthetic groups with call, clarify and refuse candidates.</p></div>
+<div class="card"><a href="small_clean.html">Small input: clean</a><p>Verified declarations, consistent audit, both gates pass.</p></div>
+<div class="card"><a href="small_polluted.html">Small input: one polluted advantage</a><p>Numeric gate fails with exit 10 after the report is written.</p></div>
+<div class="card"><a href="small_missing_metadata.html">Small input: declarations removed</a><p>Scalar audit is consistent; strict integrity gate fails with exit 12.</p></div>
+</div>
+<table><thead><tr><th>File</th><th>Audit</th><th>Integrity</th><th>Gate</th></tr></thead>
+<tbody>
+<tr><td><code>math.html</code></td><td>consistent</td><td>verified</td><td>passed</td></tr>
+<tr><td><code>tool_calls.html</code></td><td>consistent</td><td>verified</td><td>passed</td></tr>
+<tr><td><code>small_clean.html</code></td><td>consistent</td><td>verified</td><td>passed</td></tr>
+<tr><td><code>small_polluted.html</code></td><td>inconsistent</td><td>verified</td><td>failed (10)</td></tr>
+<tr><td><code>small_missing_metadata.html</code></td><td>consistent</td><td>unknown</td><td>failed (12)</td></tr>
+</tbody></table>
+<p><code>custom_input.jsonl</code> plus <code>mapping.yaml</code> demonstrates the generic adapter for a different field layout.</p>
+<p>The full commands and expected results are in <a href="QUICKSTART.md">QUICKSTART.md</a> and <code>manifest.json</code>.</p>
+</main></body></html>

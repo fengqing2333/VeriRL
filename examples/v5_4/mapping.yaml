@@ -1,0 +1,18 @@
+field_map:
+  step: training_step
+  prompt_id: question_key
+  group_id: rollout_group
+  completion_id: candidate_key
+  prompt: question
+  completion: answer_text
+  completion_tokens: tokens
+  task_reward: verifier_score
+  total_reward: combined_reward
+  logged_advantage: trainer_advantage
+  action_type: response_kind
+  error_tag: error_name
+  group_size: declared_group_size
+aux_reward_fields:
+  format: style_score
+aux_reward_weights:
+  format: 0.25

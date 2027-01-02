@@ -656,11 +656,11 @@ class _Engine:
                 f"Missing or out-of-range shard indices: observed {sorted(observed_indices)}, "
                 f"expected {sorted(expected_indices)}."
             )
-        if all(status == "complete" for status in self.shard_index_file_statuses):
-            if observed_indices != expected_indices:
+        for position, declared in enumerate(self.shard_observed_indices):
+            if declared is not None and declared != position:
                 raise ValueError(
                     "Explicit shard order does not match metadata.shard_index: "
-                    f"observed {observed_indices}, expected {expected_indices}; "
+                    f"observed {declared} at position {position}; "
                     "input is never reordered."
                 )
 

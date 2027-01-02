@@ -19,7 +19,6 @@ from pathlib import Path  # noqa: E402
 
 # Reuse exact deterministic SFT & GRPO helpers from scripts/run_v3.py
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import run_v3 as rv3  # noqa: E402
 
 
 def _resolve_and_validate_inputs(
@@ -76,6 +75,9 @@ def main() -> int:
     model_ref, expected_digests = _resolve_and_validate_inputs(
         args.model_dir, data_dir, allow_hf_id=args.allow_hf_id
     )
+    # Input validation also runs in CPU-only environments without the train extra.
+    import run_v3 as rv3
+
     splits = rv3._load_frozen_v3_splits(data_dir, allow_heldout=True)
     for split_name in ("train", "heldout_test", "heldout_refusal"):
         actual = rv3.compute_split_digest(splits[split_name])

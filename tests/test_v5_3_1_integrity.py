@@ -293,6 +293,13 @@ def test_shard_identity_order_and_count_counterexamples(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match=r"shard order|never reordered"):
         stream_rollouts([paths[1], paths[0]], config=StreamingConfig(eps=1e-4, std_ddof=1))
 
+    # A missing index cannot erase conflicting evidence from the other rows.
+    partial = [json.loads(line) for line in paths[0].read_text(encoding="utf-8").splitlines()]
+    del partial[0]["metadata"]["shard_index"]
+    paths[0].write_text("".join(json.dumps(row) + "\n" for row in partial), encoding="utf-8")
+    with pytest.raises(ValueError, match="shard order"):
+        stream_rollouts([paths[1], paths[0]], config=StreamingConfig(eps=1e-4, std_ddof=1))
+
     duplicate = _shards(tmp_path / "duplicate", rows, [2, 2])
     for path in duplicate:
         payload = path.read_text(encoding="utf-8")
