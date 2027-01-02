@@ -14,6 +14,11 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from verirl.rollout.determinism import (
+    DeterminismConfig,
+    apply_determinism_mode,
+    seed_all_rngs,
+)
 from verirl.rollout.logprobs import (
     build_prompt_completion_tensors,
     compute_position_ids,
@@ -41,6 +46,11 @@ class SFTConfig:
     left_pad_prompts: bool = False
     bf16: bool = False
     seed: int = 42
+    shuffle_seed: int | None = None
+    optimizer_seed: int | None = None
+    deterministic_mode: bool = False
+    deterministic_attention_backend: str = "math"
+    deterministic_warn_only: bool = False
     shuffle: bool = True
     output_dir: str | None = None
 
@@ -307,8 +317,24 @@ def train_sft(
     count, guaranteeing exact gradient equivalence with full-batch updates even
     when completions have variable lengths.
     """
-    torch.manual_seed(config.seed)
-    rng = random.Random(config.seed)
+    if config.deterministic_mode:
+        apply_determinism_mode(
+            DeterminismConfig(
+                enabled=True,
+                strict_algorithms=True,
+                warn_only=config.deterministic_warn_only,
+                attention_backend=config.deterministic_attention_backend,
+                precision="bf16" if config.bf16 else "fp32",
+            )
+        )
+    effective_shuffle_seed = (
+        config.seed if config.shuffle_seed is None else config.shuffle_seed
+    )
+    effective_optimizer_seed = (
+        config.seed if config.optimizer_seed is None else config.optimizer_seed
+    )
+    seed_all_rngs(effective_optimizer_seed)
+    rng = random.Random(effective_shuffle_seed)
 
     if pad_token_id is None:
         tok_pad = getattr(tokenizer, "pad_token_id", None) if tokenizer is not None else None

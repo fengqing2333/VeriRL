@@ -280,3 +280,43 @@ def test_correctness_aware_cold_start_boundary() -> None:
     expected_damped = 0.1 * (aux - aux.mean(dim=-1, keepdim=True))
     assert out_damped.advantages.abs().sum().item() > 0.0
     assert torch.allclose(out_damped.advantages, expected_damped, atol=1e-6)
+
+
+def test_task_success_threshold_equality_unified_gte_boundary() -> None:
+    """When task_reward == task_success_threshold, both classification and gating use >=."""
+    # Partial success at exact threshold 0.5: [0.5, 0.0, 0.5, 0.0]
+    task_partial = torch.tensor([[0.5, 0.0, 0.5, 0.0]])
+    aux = torch.tensor([[0.2, 0.0, 0.0, 0.2]])
+    cfg = AdvantageConfig(
+        std_norm=True,
+        correctness_aware=True,
+        task_success_threshold=0.5,
+        aux_gate_all_wrong=0.0,
+        aux_gate_partial=0.5,
+        aux_gate_all_correct=1.0,
+        aux_advantage_weight=1.0,
+    )
+    out_partial = compute_group_advantages(
+        task_partial + aux, cfg, task_rewards=task_partial, aux_rewards=aux
+    )
+    # Must be treated as partial (gate=0.5), NOT all-wrong (gate=0.0)!
+    # A_task = [+1, -1, +1, -1], A_aux = [+0.1, -0.1, -0.1, +0.1], gate=0.5 -> +0.05 / -0.05
+    assert out_partial.all_wrong_aux_var_groups == 0
+    assert torch.allclose(
+        out_partial.advantages,
+        torch.tensor([[1.05, -1.05, 0.95, -0.95]]),
+        atol=1e-5,
+    )
+
+    # All-correct at exact threshold 0.5: [0.5, 0.5, 0.5, 0.5]
+    task_all_eq = torch.tensor([[0.5, 0.5, 0.5, 0.5]])
+    out_all_eq = compute_group_advantages(
+        task_all_eq + aux, cfg, task_rewards=task_all_eq, aux_rewards=aux
+    )
+    # Must NOT be flagged all_wrong_aux_var, and must use aux_gate_all_correct=1.0
+    assert out_all_eq.all_wrong_aux_var_groups == 0
+    assert torch.allclose(
+        out_all_eq.advantages,
+        torch.tensor([[0.1, -0.1, -0.1, 0.1]]),
+        atol=1e-5,
+    )

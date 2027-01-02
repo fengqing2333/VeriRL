@@ -8,15 +8,25 @@ per-prompt eval JSONL files) or direct JSON / JSONL artifacts.
 
 from __future__ import annotations
 
+import hashlib
 import json
+import math
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
+import numpy as np
+
+from verirl.data.tool_use_v2 import compute_split_digest
 from verirl.diagnostics import analyze_rollouts
+from verirl.numerics import atomic_write_text
+from verirl.path_safety import PathEntries, ensure_safe_output_paths
 from verirl.schema import load_rollouts
+from verirl.verifiers.base import TaskExample
+from verirl.verifiers.evaluation import PredictionRecord
+from verirl.verifiers.tool_use import ToolUseHeldoutEvaluator
 
 
 def _as_optional_float(value: Any) -> float | None:
@@ -647,9 +657,7 @@ def compare_runs(
         count = seen_names.get(base_label, 0)
         seen_names[base_label] = count + 1
         if count > 0 and explicit is None:
-            entry = RunComparisonEntry(
-                **{**entry.to_dict(), "name": f"{base_label}_{count + 1}"}
-            )
+            entry = RunComparisonEntry(**{**entry.to_dict(), "name": f"{base_label}_{count + 1}"})
         entries.append(entry)
         in_domain_maps.append(in_map)
         ood_maps.append(ood_map)
@@ -794,15 +802,691 @@ def write_compare_report(
     *,
     md_path: str | Path | None = None,
     json_path: str | Path | None = None,
+    protected_inputs: PathEntries | None = None,
 ) -> str:
     """Render Markdown comparison report and optionally save Markdown and/or JSON files."""
     markdown = render_compare_markdown(report)
+    ensure_safe_output_paths(protected_inputs, {"--out": md_path, "--json": json_path})
+    json_text = report.to_json(indent=2) + "\n"
     if md_path is not None:
-        target = Path(md_path)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(markdown, encoding="utf-8", newline="\n")
+        atomic_write_text(md_path, markdown)
     if json_path is not None:
-        target = Path(json_path)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(report.to_json(indent=2) + "\n", encoding="utf-8", newline="\n")
+        atomic_write_text(json_path, json_text)
     return markdown
+
+
+# ---------------------------------------------------------------------------
+# VeriRL v2.0 Strict Digest Alignment & Scenario-Group Paired Bootstrap (CPU)
+# ---------------------------------------------------------------------------
+
+
+def _prompt_content_fingerprint(example: TaskExample) -> str:
+    payload = json.dumps(
+        {
+            "prompt_id": example.prompt_id,
+            "group_id": example.group_id,
+            "prompt": example.prompt,
+            "expected_action": example.expected_action,
+            "tools": example.tools,
+            "expected_call": example.expected_call,
+            "missing_args": example.missing_args,
+            "distractors": example.distractors,
+        },
+        ensure_ascii=False,
+        sort_keys=True,
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def validate_predictions_against_tasks(
+    tasks: Sequence[TaskExample],
+    predictions: Sequence[PredictionRecord],
+    *,
+    expected_split_digest: str | None = None,
+    recorded_split_digest: str | None = None,
+    require_content_fingerprint: bool = True,
+    label: str = "run",
+) -> dict[str, PredictionRecord]:
+    """Strictly verify 1-to-1 prompt alignment, zero duplicates/missing, and digest match.
+
+    Raises ``ValueError`` on missing prompts, duplicate ``prompt_id`` entries,
+    digest mismatch, missing required content metadata, or same ``prompt_id``
+    with mismatched content.
+    """
+    actual_digest = compute_split_digest(tasks)
+    if expected_split_digest is not None and actual_digest != expected_split_digest:
+        raise ValueError(
+            f"[{label}] Task split digest mismatch: computed {actual_digest} != "
+            f"expected {expected_split_digest}."
+        )
+    if recorded_split_digest is not None and recorded_split_digest != actual_digest:
+        raise ValueError(
+            f"[{label}] Recorded prediction split digest {recorded_split_digest} != "
+            f"task split digest {actual_digest}."
+        )
+
+    task_map: dict[str, TaskExample] = {}
+    fingerprints: dict[str, str] = {}
+    for ex in tasks:
+        if ex.prompt_id in task_map:
+            raise ValueError(f"[{label}] Duplicate prompt_id in tasks: {ex.prompt_id!r}.")
+        task_map[ex.prompt_id] = ex
+        fingerprints[ex.prompt_id] = _prompt_content_fingerprint(ex)
+
+    pred_map: dict[str, PredictionRecord] = {}
+    for pred in predictions:
+        if pred.prompt_id in pred_map:
+            raise ValueError(f"[{label}] Duplicate prompt_id {pred.prompt_id!r} in predictions.")
+        if pred.prompt_id not in task_map:
+            raise ValueError(f"[{label}] Prediction contains unknown prompt_id {pred.prompt_id!r}.")
+        ex = task_map[pred.prompt_id]
+        meta = pred.metadata
+        if require_content_fingerprint:
+            has_fp = "prompt_fingerprint" in meta
+            has_fields = "prompt" in meta and "expected_action" in meta
+            if not (has_fp or has_fields):
+                raise ValueError(
+                    f"[{label}] Missing required content fingerprint/metadata for "
+                    f"prompt_id {pred.prompt_id!r}."
+                )
+        if "split_digest" in meta and str(meta["split_digest"]) != actual_digest:
+            raise ValueError(
+                f"[{label}] Per-prediction split_digest mismatch for {pred.prompt_id!r}."
+            )
+        if "prompt" in meta and str(meta["prompt"]) != ex.prompt:
+            raise ValueError(
+                f"[{label}] Content mismatch for prompt_id {pred.prompt_id!r}: prompt text differs."
+            )
+        if "expected_action" in meta and str(meta["expected_action"]) != ex.expected_action:
+            raise ValueError(
+                f"[{label}] Content mismatch for prompt_id {pred.prompt_id!r}: "
+                f"expected_action differs."
+            )
+        if (
+            "prompt_fingerprint" in meta
+            and str(meta["prompt_fingerprint"]) != fingerprints[pred.prompt_id]
+        ):
+            raise ValueError(f"[{label}] Fingerprint mismatch for prompt_id {pred.prompt_id!r}.")
+        pred_map[pred.prompt_id] = pred
+
+    missing = sorted(set(task_map) - set(pred_map))
+    if missing:
+        raise ValueError(
+            f"[{label}] Missing {len(missing)} prediction(s) for task split "
+            f"(first 5: {missing[:5]})."
+        )
+
+    return pred_map
+
+
+@dataclass(frozen=True, slots=True)
+class BootstrapContrastResult:
+    """Paired scenario-group bootstrap contrast averaged across training seeds."""
+
+    contrast_name: str
+    metric: str
+    point_estimate: float
+    ci_low: float
+    ci_high: float
+    per_seed: dict[str, float]
+    seed_min: float
+    seed_max: float
+    num_scenarios: int
+    num_bootstrap: int
+    pooled_wins: int | None = None
+    pooled_ties_pass: int | None = None
+    pooled_ties_fail: int | None = None
+    pooled_losses: int | None = None
+    verdict: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+def _evaluate_run_group_arrays(
+    tasks: Sequence[TaskExample],
+    pred_map: Mapping[str, PredictionRecord],
+    group_ids: Sequence[str],
+    evaluator: ToolUseHeldoutEvaluator,
+) -> dict[str, Any]:
+    """Evaluate aligned predictions and return per-prompt outcomes and per-group (num, den)."""
+    group_index = {gid: idx for idx, gid in enumerate(group_ids)}
+    n_groups = len(group_ids)
+
+    metrics_keys = (
+        "strict_success_rate",
+        "correct_call_rate",
+        "false_call_rate",
+        "over_clarification_rate",
+        "clarify_on_refuse_rate",
+        "false_refusal_call_rate",
+        "false_refusal_clarify_rate",
+        "malformed_rate",
+        "group_success_rate",
+    )
+    nums = {k: np.zeros(n_groups, dtype=np.float64) for k in metrics_keys}
+    dens = {k: np.zeros(n_groups, dtype=np.float64) for k in metrics_keys}
+
+    group_all_ok = [True] * n_groups
+    prompt_success: dict[str, bool] = {}
+    prompt_metric_hit: dict[str, dict[str, bool]] = {
+        "strict_success_rate": {},
+        "correct_call_rate": {},
+        "false_call_rate": {},
+    }
+
+    for ex in tasks:
+        g_idx = group_index[ex.group_id]
+        pred = pred_map[ex.prompt_id]
+        ev = evaluator.evaluate(ex, pred.completion)
+
+        prompt_success[ex.prompt_id] = ev.success
+        prompt_metric_hit["strict_success_rate"][ex.prompt_id] = ev.success
+
+        dens["strict_success_rate"][g_idx] += 1.0
+        if ev.success:
+            nums["strict_success_rate"][g_idx] += 1.0
+        else:
+            group_all_ok[g_idx] = False
+
+        dens["malformed_rate"][g_idx] += 1.0
+        if ev.predicted_action == "malformed" or ev.failure_category == "malformed_output":
+            nums["malformed_rate"][g_idx] += 1.0
+
+        if ex.expected_action == "call":
+            dens["correct_call_rate"][g_idx] += 1.0
+            dens["over_clarification_rate"][g_idx] += 1.0
+            dens["false_refusal_call_rate"][g_idx] += 1.0
+            prompt_metric_hit["correct_call_rate"][ex.prompt_id] = ev.success
+            if ev.success:
+                nums["correct_call_rate"][g_idx] += 1.0
+            elif ev.failure_category == "over_clarification":
+                nums["over_clarification_rate"][g_idx] += 1.0
+            elif ev.failure_category == "false_refusal":
+                nums["false_refusal_call_rate"][g_idx] += 1.0
+        else:
+            dens["false_call_rate"][g_idx] += 1.0
+            is_fc = ev.failure_category == "false_call"
+            prompt_metric_hit["false_call_rate"][ex.prompt_id] = is_fc
+            if is_fc:
+                nums["false_call_rate"][g_idx] += 1.0
+            if ex.expected_action == "clarify":
+                dens["false_refusal_clarify_rate"][g_idx] += 1.0
+                if ev.failure_category == "false_refusal":
+                    nums["false_refusal_clarify_rate"][g_idx] += 1.0
+            elif ex.expected_action == "refuse":
+                dens["clarify_on_refuse_rate"][g_idx] += 1.0
+                if ev.failure_category == "clarify_on_refuse":
+                    nums["clarify_on_refuse_rate"][g_idx] += 1.0
+
+    for g_idx in range(n_groups):
+        dens["group_success_rate"][g_idx] = 1.0
+        if group_all_ok[g_idx]:
+            nums["group_success_rate"][g_idx] = 1.0
+
+    scalars: dict[str, dict[str, Any]] = {}
+    for k in metrics_keys:
+        n_val = int(round(float(nums[k].sum())))
+        d_val = int(round(float(dens[k].sum())))
+        scalars[k] = {
+            "count": n_val,
+            "denominator": d_val,
+            "rate": float(n_val / d_val) if d_val > 0 else 0.0,
+        }
+
+    return {
+        "nums": nums,
+        "dens": dens,
+        "scalars": scalars,
+        "prompt_success": prompt_success,
+        "prompt_metric_hit": prompt_metric_hit,
+    }
+
+
+def _ratio_from_boot(
+    nums: np.ndarray,
+    dens: np.ndarray,
+    boot_idx: np.ndarray,
+) -> np.ndarray:
+    num_sum = nums[boot_idx].sum(axis=1)
+    den_sum = dens[boot_idx].sum(axis=1)
+    return np.divide(num_sum, den_sum, out=np.zeros_like(num_sum), where=den_sum > 0)
+
+
+def compute_v2_multiseed_paired_analysis(
+    tasks: Sequence[TaskExample],
+    arm_seed_predictions: Mapping[str, Mapping[int, Sequence[PredictionRecord]]],
+    *,
+    seeds: Sequence[int],
+    arm_order: Sequence[str],
+    expected_split_digest: str | None = None,
+    recorded_digests: Mapping[tuple[str, int], str | None] | None = None,
+    pairwise_contrasts: Sequence[tuple[str, str, str]] = (
+        ("D - A", "D", "A"),
+        ("D - SFT", "D", "SFT"),
+        ("B - A", "B", "A"),
+        ("C - A", "C", "A"),
+        ("D - C", "D", "C"),
+        ("D - B", "D", "B"),
+        ("E - D", "E", "D"),
+        ("F - E", "F", "E"),
+        ("A - SFT", "A", "SFT"),
+    ),
+    interaction_quad: tuple[str, str, str, str] | None = ("D", "C", "B", "A"),
+    primary_metrics: Sequence[str] = (
+        "correct_call_rate",
+        "false_call_rate",
+        "strict_success_rate",
+    ),
+    num_bootstrap: int = 5000,
+    bootstrap_seed: int = 2026,
+    non_inferiority_tol: float = 0.05,
+    split_name: str = "ood_test",
+) -> dict[str, Any]:
+    """Run strict digest-verified multi-seed paired scenario-group bootstrap analysis (CPU-only)."""
+    if not tasks:
+        raise ValueError("tasks must be non-empty.")
+    if not seeds:
+        raise ValueError("seeds must be non-empty.")
+
+    split_digest = compute_split_digest(tasks)
+    if expected_split_digest is not None and split_digest != expected_split_digest:
+        raise ValueError(
+            f"Split digest mismatch on {split_name}: {split_digest} != {expected_split_digest}."
+        )
+
+    group_ids = sorted({ex.group_id for ex in tasks})
+    evaluator = ToolUseHeldoutEvaluator()
+
+    eval_cache: dict[tuple[str, int], dict[str, Any]] = {}
+    for arm in arm_order:
+        if arm not in arm_seed_predictions:
+            raise KeyError(f"Missing predictions for arm {arm!r} on split {split_name}.")
+        for seed in seeds:
+            if seed not in arm_seed_predictions[arm]:
+                raise KeyError(
+                    f"Missing predictions for arm {arm!r}, seed {seed} on split {split_name}."
+                )
+            rec_dig = recorded_digests.get((arm, seed)) if recorded_digests is not None else None
+            pred_map = validate_predictions_against_tasks(
+                tasks,
+                arm_seed_predictions[arm][seed],
+                expected_split_digest=split_digest,
+                recorded_split_digest=rec_dig,
+                label=f"{split_name}/{arm}/seed{seed}",
+            )
+            eval_cache[(arm, seed)] = _evaluate_run_group_arrays(
+                tasks, pred_map, group_ids, evaluator
+            )
+
+    # Aggregate per-arm summary table (counts, denominators, per-seed rates, mean across seeds)
+    all_metric_keys = list(eval_cache[(arm_order[0], seeds[0])]["scalars"].keys())
+    arm_summaries: dict[str, Any] = {}
+    for arm in arm_order:
+        per_metric: dict[str, Any] = {}
+        for m_key in all_metric_keys:
+            per_seed_rows: dict[str, dict[str, Any]] = {}
+            rates: list[float] = []
+            counts: list[int] = []
+            denoms: list[int] = []
+            for seed in seeds:
+                sc = eval_cache[(arm, seed)]["scalars"][m_key]
+                per_seed_rows[str(seed)] = dict(sc)
+                rates.append(sc["rate"])
+                counts.append(sc["count"])
+                denoms.append(sc["denominator"])
+            per_metric[m_key] = {
+                "mean_rate": float(sum(rates) / len(rates)),
+                "seed_min": float(min(rates)),
+                "seed_max": float(max(rates)),
+                "total_count": int(sum(counts)),
+                "total_denominator": int(sum(denoms)),
+                "per_seed_denominator": denoms[0],
+                "per_seed": per_seed_rows,
+            }
+        arm_summaries[arm] = per_metric
+
+    # Single shared scenario-group bootstrap index matrix across all arms & seeds
+    rng = np.random.default_rng(bootstrap_seed)
+    boot_idx = rng.integers(0, len(group_ids), size=(num_bootstrap, len(group_ids)))
+
+    contrasts_out: list[dict[str, Any]] = []
+    for label, cand_arm, base_arm in pairwise_contrasts:
+        if cand_arm not in arm_seed_predictions or base_arm not in arm_seed_predictions:
+            continue
+        for metric in primary_metrics:
+            per_seed_diff: dict[str, float] = {}
+            boot_diff_accum = np.zeros(num_bootstrap, dtype=np.float64)
+            pooled_wins = 0
+            pooled_tp = 0
+            pooled_tf = 0
+            pooled_losses = 0
+
+            for seed in seeds:
+                c_eval = eval_cache[(cand_arm, seed)]
+                b_eval = eval_cache[(base_arm, seed)]
+                c_rate = c_eval["scalars"][metric]["rate"]
+                b_rate = b_eval["scalars"][metric]["rate"]
+                per_seed_diff[str(seed)] = float(c_rate - b_rate)
+
+                c_boot = _ratio_from_boot(c_eval["nums"][metric], c_eval["dens"][metric], boot_idx)
+                b_boot = _ratio_from_boot(b_eval["nums"][metric], b_eval["dens"][metric], boot_idx)
+                boot_diff_accum += c_boot - b_boot
+
+                lower_is_better = metric == "false_call_rate"
+                c_hits = c_eval["prompt_metric_hit"][metric]
+                b_hits = b_eval["prompt_metric_hit"][metric]
+                for pid in sorted(c_hits):
+                    # Convert raw metric event to "good" boolean so win ALWAYS means improvement
+                    c_good = (not c_hits[pid]) if lower_is_better else c_hits[pid]
+                    b_good = (not b_hits[pid]) if lower_is_better else b_hits[pid]
+                    if c_good and not b_good:
+                        pooled_wins += 1
+                    elif b_good and not c_good:
+                        pooled_losses += 1
+                    elif c_good and b_good:
+                        pooled_tp += 1
+                    else:
+                        pooled_tf += 1
+
+            boot_mean_diffs = boot_diff_accum / float(len(seeds))
+            seed_vals = list(per_seed_diff.values())
+            point_est = float(sum(seed_vals) / len(seed_vals))
+            ci_low = float(np.percentile(boot_mean_diffs, 2.5))
+            ci_high = float(np.percentile(boot_mean_diffs, 97.5))
+
+            verdict: str | None = None
+            if label == "D - A" and metric == "correct_call_rate":
+                if ci_low > 0.0:
+                    verdict = "supported"
+                elif ci_high < 0.0:
+                    verdict = "not_supported"
+                else:
+                    verdict = "insufficient_evidence"
+            elif label == "D - SFT" and metric == "false_call_rate":
+                if ci_high < 0.0:
+                    verdict = "supported"
+                elif ci_low > 0.0:
+                    verdict = "not_supported"
+                else:
+                    verdict = "insufficient_evidence"
+            elif label == "D - SFT" and metric in ("correct_call_rate", "strict_success_rate"):
+                if ci_low >= -non_inferiority_tol:
+                    verdict = "supported"
+                elif ci_high < -non_inferiority_tol:
+                    verdict = "not_supported"
+                else:
+                    verdict = "insufficient_evidence"
+
+            contrasts_out.append(
+                BootstrapContrastResult(
+                    contrast_name=label,
+                    metric=metric,
+                    point_estimate=point_est,
+                    ci_low=ci_low,
+                    ci_high=ci_high,
+                    per_seed=per_seed_diff,
+                    seed_min=float(min(seed_vals)),
+                    seed_max=float(max(seed_vals)),
+                    num_scenarios=len(group_ids),
+                    num_bootstrap=num_bootstrap,
+                    pooled_wins=pooled_wins,
+                    pooled_ties_pass=pooled_tp,
+                    pooled_ties_fail=pooled_tf,
+                    pooled_losses=pooled_losses,
+                    verdict=verdict,
+                ).to_dict()
+            )
+
+    # 2x2 interaction contrast (D - C) - (B - A)
+    interactions_out: list[dict[str, Any]] = []
+    if interaction_quad is not None and all(a in arm_seed_predictions for a in interaction_quad):
+        a_d, a_c, a_b, a_a = interaction_quad
+        int_label = f"({a_d}-{a_c})-({a_b}-{a_a})"
+        for metric in primary_metrics:
+            per_seed_int: dict[str, float] = {}
+            boot_int_accum = np.zeros(num_bootstrap, dtype=np.float64)
+            for seed in seeds:
+                r_d = eval_cache[(a_d, seed)]["scalars"][metric]["rate"]
+                r_c = eval_cache[(a_c, seed)]["scalars"][metric]["rate"]
+                r_b = eval_cache[(a_b, seed)]["scalars"][metric]["rate"]
+                r_a = eval_cache[(a_a, seed)]["scalars"][metric]["rate"]
+                per_seed_int[str(seed)] = float((r_d - r_c) - (r_b - r_a))
+
+                bd = _ratio_from_boot(
+                    eval_cache[(a_d, seed)]["nums"][metric],
+                    eval_cache[(a_d, seed)]["dens"][metric],
+                    boot_idx,
+                )
+                bc = _ratio_from_boot(
+                    eval_cache[(a_c, seed)]["nums"][metric],
+                    eval_cache[(a_c, seed)]["dens"][metric],
+                    boot_idx,
+                )
+                bb = _ratio_from_boot(
+                    eval_cache[(a_b, seed)]["nums"][metric],
+                    eval_cache[(a_b, seed)]["dens"][metric],
+                    boot_idx,
+                )
+                ba = _ratio_from_boot(
+                    eval_cache[(a_a, seed)]["nums"][metric],
+                    eval_cache[(a_a, seed)]["dens"][metric],
+                    boot_idx,
+                )
+                boot_int_accum += (bd - bc) - (bb - ba)
+
+            boot_int_mean = boot_int_accum / float(len(seeds))
+            seed_vals = list(per_seed_int.values())
+            interactions_out.append(
+                BootstrapContrastResult(
+                    contrast_name=int_label,
+                    metric=metric,
+                    point_estimate=float(sum(seed_vals) / len(seed_vals)),
+                    ci_low=float(np.percentile(boot_int_mean, 2.5)),
+                    ci_high=float(np.percentile(boot_int_mean, 97.5)),
+                    per_seed=per_seed_int,
+                    seed_min=float(min(seed_vals)),
+                    seed_max=float(max(seed_vals)),
+                    num_scenarios=len(group_ids),
+                    num_bootstrap=num_bootstrap,
+                ).to_dict()
+            )
+
+    per_prompt_outcomes: dict[str, dict[str, dict[str, bool]]] = {
+        arm: {str(seed): dict(eval_cache[(arm, seed)]["prompt_success"]) for seed in seeds}
+        for arm in arm_order
+    }
+
+    return {
+        "split_name": split_name,
+        "split_digest": split_digest,
+        "num_prompts": len(tasks),
+        "num_scenarios": len(group_ids),
+        "seeds": list(seeds),
+        "arms": list(arm_order),
+        "num_bootstrap": num_bootstrap,
+        "bootstrap_seed": bootstrap_seed,
+        "non_inferiority_tol": non_inferiority_tol,
+        "arm_summaries": arm_summaries,
+        "pairwise_contrasts": contrasts_out,
+        "interactions": interactions_out,
+        "per_prompt_strict_success": per_prompt_outcomes,
+    }
+
+
+def compute_v2_1_extended_multiseed_stats(
+    tasks: Sequence[TaskExample],
+    arm_seed_predictions: Mapping[str, Mapping[int, Sequence[PredictionRecord]]],
+    *,
+    seeds: Sequence[int],
+    arm_order: Sequence[str],
+    expected_split_digest: str | None = None,
+    recorded_digests: Mapping[tuple[str, int], str | None] | None = None,
+    pairwise_contrasts: Sequence[tuple[str, str, str]] = (
+        ("D - A", "D", "A"),
+        ("D - SFT", "D", "SFT"),
+        ("B - A", "B", "A"),
+        ("C - A", "C", "A"),
+        ("D - C", "D", "C"),
+        ("D - B", "D", "B"),
+        ("E - D", "E", "D"),
+        ("F - E", "F", "E"),
+    ),
+    primary_metrics: Sequence[str] = (
+        "correct_call_rate",
+        "false_call_rate",
+        "strict_success_rate",
+    ),
+    num_bootstrap: int = 5000,
+    bootstrap_seed: int = 2026,
+    split_name: str = "ood_test",
+) -> dict[str, Any]:
+    """Extended v2.1 multi-seed statistics separating within-seed vs between-seed uncertainty.
+
+    Adds:
+      - Cross-seed sample standard deviation (``seed_std``), ``between_seed_se``,
+        and average ``within_seed_scenario_se``.
+      - Two-stage hierarchical bootstrap 95% CIs (resampling training seeds AND
+        scenario groups jointly), alongside fixed-seed scenario-level bootstrap CIs.
+      - Explicit independence & small-K warnings (fixed test items across seeds are
+        correlated; K=3 seeds yields only 3^3=27 discrete seed multisets).
+    """
+    base = compute_v2_multiseed_paired_analysis(
+        tasks,
+        arm_seed_predictions,
+        seeds=seeds,
+        arm_order=arm_order,
+        expected_split_digest=expected_split_digest,
+        recorded_digests=recorded_digests,
+        pairwise_contrasts=pairwise_contrasts,
+        primary_metrics=primary_metrics,
+        num_bootstrap=num_bootstrap,
+        bootstrap_seed=bootstrap_seed,
+        split_name=split_name,
+    )
+
+    group_ids = sorted({ex.group_id for ex in tasks})
+    evaluator = ToolUseHeldoutEvaluator()
+    split_digest = compute_split_digest(tasks)
+    eval_cache: dict[tuple[str, int], dict[str, Any]] = {}
+    for arm in arm_order:
+        for seed in seeds:
+            rec_dig = recorded_digests.get((arm, seed)) if recorded_digests is not None else None
+            pmap = validate_predictions_against_tasks(
+                tasks,
+                arm_seed_predictions[arm][seed],
+                expected_split_digest=split_digest,
+                recorded_split_digest=rec_dig,
+                label=f"{split_name}/{arm}/seed{seed}",
+            )
+            eval_cache[(arm, seed)] = _evaluate_run_group_arrays(tasks, pmap, group_ids, evaluator)
+
+    rng = np.random.default_rng(bootstrap_seed + 17)
+    scen_idx = rng.integers(0, len(group_ids), size=(num_bootstrap, len(group_ids)))
+    seed_arr = list(seeds)
+    k_seeds = len(seed_arr)
+    seed_boot_idx = rng.integers(0, k_seeds, size=(num_bootstrap, k_seeds))
+
+    arm_variance_decomp: dict[str, Any] = {}
+    for arm in arm_order:
+        arm_variance_decomp[arm] = {}
+        for metric in primary_metrics:
+            rates = [eval_cache[(arm, s)]["scalars"][metric]["rate"] for s in seed_arr]
+            mean_r = float(np.mean(rates))
+            std_r = float(np.std(rates, ddof=1)) if k_seeds > 1 else 0.0
+            between_se = float(std_r / np.sqrt(k_seeds)) if k_seeds > 1 else 0.0
+            within_ses = [
+                float(
+                    np.std(
+                        _ratio_from_boot(
+                            eval_cache[(arm, s)]["nums"][metric],
+                            eval_cache[(arm, s)]["dens"][metric],
+                            scen_idx,
+                        ),
+                        ddof=1,
+                    )
+                )
+                for s in seed_arr
+            ]
+            arm_variance_decomp[arm][metric] = {
+                "per_seed": {str(s): r for s, r in zip(seed_arr, rates, strict=True)},
+                "mean": mean_r,
+                "seed_std": std_r,
+                "seed_min": float(min(rates)),
+                "seed_max": float(max(rates)),
+                "between_seed_se": between_se,
+                "within_seed_scenario_se": float(np.mean(within_ses)),
+            }
+
+    hierarchical_contrasts: list[dict[str, Any]] = []
+    for label, cand_arm, base_arm in pairwise_contrasts:
+        if cand_arm not in arm_seed_predictions or base_arm not in arm_seed_predictions:
+            continue
+        for metric in primary_metrics:
+            # Per-seed bootstrap vectors: shape (k_seeds, num_bootstrap)
+            per_seed_boots = np.stack(
+                [
+                    _ratio_from_boot(
+                        eval_cache[(cand_arm, s)]["nums"][metric],
+                        eval_cache[(cand_arm, s)]["dens"][metric],
+                        scen_idx,
+                    )
+                    - _ratio_from_boot(
+                        eval_cache[(base_arm, s)]["nums"][metric],
+                        eval_cache[(base_arm, s)]["dens"][metric],
+                        scen_idx,
+                    )
+                    for s in seed_arr
+                ],
+                axis=0,
+            )
+            scen_mean = per_seed_boots.mean(axis=0)
+            b_rows = np.arange(num_bootstrap)[:, None]
+            hier_samples = per_seed_boots[seed_boot_idx, b_rows].mean(axis=1)
+            per_seed_pt = [
+                eval_cache[(cand_arm, s)]["scalars"][metric]["rate"]
+                - eval_cache[(base_arm, s)]["scalars"][metric]["rate"]
+                for s in seed_arr
+            ]
+            seed_std = float(np.std(per_seed_pt, ddof=1)) if k_seeds > 1 else 0.0
+            hierarchical_contrasts.append(
+                {
+                    "contrast_name": label,
+                    "metric": metric,
+                    "point_estimate": float(np.mean(per_seed_pt)),
+                    "between_seed_std": seed_std,
+                    "between_seed_se": float(seed_std / np.sqrt(k_seeds)) if k_seeds > 1 else 0.0,
+                    "scenario_ci95": [
+                        float(np.percentile(scen_mean, 2.5)),
+                        float(np.percentile(scen_mean, 97.5)),
+                    ],
+                    "hierarchical_ci95": [
+                        float(np.percentile(hier_samples, 2.5)),
+                        float(np.percentile(hier_samples, 97.5)),
+                    ],
+                    "per_seed": {
+                        str(s): float(v) for s, v in zip(seed_arr, per_seed_pt, strict=True)
+                    },
+                }
+            )
+
+    return {
+        **base,
+        "arm_variance_decomposition": arm_variance_decomp,
+        "hierarchical_contrasts": hierarchical_contrasts,
+        "statistical_limitations": {
+            "num_training_seeds": k_seeds,
+            "num_scenarios": len(group_ids),
+            "repeated_test_set_non_independence": (
+                "Repeated evaluations across seeds share the exact same fixed scenario test "
+                "split and must not be treated as K * N independent observations."
+            ),
+            "small_k_hierarchical_caveat": (
+                f"With K={k_seeds} training seeds, hierarchical seed resampling draws from "
+                f"{k_seeds**k_seeds} ordered seed tuples "
+                f"({math.comb(2 * k_seeds - 1, k_seeds)} unique unordered multisets); "
+                "interpret hierarchical CIs alongside raw per-seed outcomes and "
+                "between-seed spread."
+            ),
+        },
+    }

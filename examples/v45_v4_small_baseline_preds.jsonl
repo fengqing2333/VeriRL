@@ -1,0 +1,18 @@
+{"prompt_id": "dev_s0000__avail_complete", "completion": "<tool_call>\n{\"name\": \"schedule_lab_draw\", \"arguments\": {\"member_code\": \"MB-85890\", \"clinic_wing\": \"Westgate-32\", \"visit_slot\": \"17:30-18:30\"}}\n</tool_call>"}
+{"prompt_id": "dev_s0000__avail_missing", "completion": "<clarify>\nCould you please provide the member code (member_code) before I proceed?\n</clarify>"}
+{"prompt_id": "dev_s0000__unavail_hard_complete", "completion": "<refuse>\nI cannot fulfill this request because none of the available tools supports the requested operation.\n</refuse>"}
+{"prompt_id": "dev_s0000__unavail_hard_missing", "completion": "<refuse>\nI cannot fulfill this request because none of the available tools supports the requested operation.\n</refuse>"}
+{"prompt_id": "dev_s0000__unavail_easy_complete", "completion": "<refuse>\nI cannot fulfill this request because none of the available tools supports the requested operation.\n</refuse>"}
+{"prompt_id": "dev_s0000__unavail_easy_missing", "completion": "<refuse>\nI cannot fulfill this request because none of the available tools supports the requested operation.\n</refuse>"}
+{"prompt_id": "dev_s0001__avail_complete", "completion": "<tool_call>\n{\"name\": \"exchange_rail_ticket\", \"arguments\": {\"pnr_code\": \"PNR-89205\", \"rail_hub\": \"Lyon-93\", \"travel_day\": \"2053-02-17\"}}\n</tool_call>"}
+{"prompt_id": "dev_s0001__avail_missing", "completion": "<clarify>\nCould you please provide the PNR booking code (pnr_code) before I proceed?\n</clarify>"}
+{"prompt_id": "dev_s0001__unavail_hard_complete", "completion": "<refuse>\nI cannot fulfill this request because none of the available tools supports the requested operation.\n</refuse>"}
+{"prompt_id": "dev_s0001__unavail_hard_missing", "completion": "<refuse>\nI cannot fulfill this request because none of the available tools supports the requested operation.\n</refuse>"}
+{"prompt_id": "dev_s0001__unavail_easy_complete", "completion": "<refuse>\nI cannot fulfill this request because none of the available tools supports the requested operation.\n</refuse>"}
+{"prompt_id": "dev_s0001__unavail_easy_missing", "completion": "<refuse>\nI cannot fulfill this request because none of the available tools supports the requested operation.\n</refuse>"}
+{"prompt_id": "dev_s0002__avail_complete", "completion": "<tool_call>\n{\"name\": \"reserve_archive_copy\", \"arguments\": {\"patron_id\": \"PAT-92520\", \"call_mark\": \"ARC-92533\", \"loan_days\": 254}}\n</tool_call>"}
+{"prompt_id": "dev_s0002__avail_missing", "completion": "<clarify>\nCould you please provide the patron ID (patron_id) before I proceed?\n</clarify>"}
+{"prompt_id": "dev_s0002__unavail_hard_complete", "completion": "<refuse>\nI cannot fulfill this request because none of the available tools supports the requested operation.\n</refuse>"}
+{"prompt_id": "dev_s0002__unavail_hard_missing", "completion": "<refuse>\nI cannot fulfill this request because none of the available tools supports the requested operation.\n</refuse>"}
+{"prompt_id": "dev_s0002__unavail_easy_complete", "completion": "<refuse>\nI cannot fulfill this request because none of the available tools supports the requested operation.\n</refuse>"}
+{"prompt_id": "dev_s0002__unavail_easy_missing", "completion": "<refuse>\nI cannot fulfill this request because none of the available tools supports the requested operation.\n</refuse>"}

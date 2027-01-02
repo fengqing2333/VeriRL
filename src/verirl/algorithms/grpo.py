@@ -38,6 +38,18 @@ from verirl.algorithms.advantages import (
 )
 from verirl.algorithms.kl import VALID_KL_ESTIMATORS, compute_kl_penalty
 from verirl.algorithms.sft import VALID_LR_SCHEDULERS, build_lr_scheduler
+from verirl.rollout.determinism import (
+    DeterminismConfig,
+    StepTrajectoryRecorder,
+    apply_determinism_mode,
+    capture_rng_state,
+    optimizer_state_digest,
+    restore_rng_state,
+    rng_state_digests,
+    seed_all_rngs,
+    trainable_grads_digest,
+    trainable_params_digest,
+)
 from verirl.rollout.logprobs import (
     build_prompt_completion_tensors,
     compute_completion_logprobs,
@@ -88,10 +100,24 @@ class GRPOConfig:
     max_prompt_tokens: int | None = None
     temperature: float = 0.8
     top_p: float = 0.95
+    top_k: int = 0
+    repetition_penalty: float = 1.0
     do_sample: bool = True
     chunk_size: int | None = 128
     bf16: bool = False
     seed: int = 42
+    schedule_seed: int | None = None
+    rollout_seed: int | None = None
+    optimizer_seed: int | None = None
+    deterministic_mode: bool = False
+    deterministic_attention_backend: str = "math"
+    deterministic_warn_only: bool = False
+    record_trajectory: bool = False
+    per_prompt_rollout_rng: bool = False
+    aux_loss_mode: str = "none"
+    aux_loss_weight: float = 0.0
+    action_margin: float = 2.0
+    action_margin_length_norm: bool = False
     shuffle: bool = True
     output_dir: str | None = None
     save_checkpoint: bool = True
@@ -179,8 +205,27 @@ class GRPOConfig:
             raise ValueError(f"temperature must be >= 0 and finite, got {self.temperature}.")
         if not (0.0 < self.top_p <= 1.0):
             raise ValueError(f"top_p must be in (0, 1], got {self.top_p}.")
+        if self.top_k < 0:
+            raise ValueError(f"top_k must be >= 0, got {self.top_k}.")
+        if self.repetition_penalty <= 0.0 or not math.isfinite(self.repetition_penalty):
+            raise ValueError(
+                f"repetition_penalty must be positive and finite, got {self.repetition_penalty}."
+            )
         if self.chunk_size is not None and self.chunk_size < 1:
             raise ValueError(f"chunk_size must be >= 1 when set, got {self.chunk_size}.")
+        if self.aux_loss_mode not in ("none", "paired_margin", "action_ce"):
+            raise ValueError(
+                f"Unknown aux_loss_mode {self.aux_loss_mode!r}; "
+                "expected 'none', 'paired_margin', or 'action_ce'."
+            )
+        if self.aux_loss_weight < 0.0 or not math.isfinite(self.aux_loss_weight):
+            raise ValueError(
+                f"aux_loss_weight must be >= 0 and finite, got {self.aux_loss_weight}."
+            )
+        if self.action_margin <= 0.0 or not math.isfinite(self.action_margin):
+            raise ValueError(
+                f"action_margin must be > 0 and finite, got {self.action_margin}."
+            )
 
 
 @dataclass(frozen=True, slots=True)
@@ -229,6 +274,8 @@ class GRPOStepMetrics:
     inner_updates_run: int
     generation_time_sec: float
     step_time_sec: float
+    aux_loss_mean: float = 0.0
+    aux_loss_stats: dict[str, float] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -247,6 +294,8 @@ class GRPOTrainResult:
     final_mean_task_reward: float = 0.0
     final_kl_mean: float = 0.0
     final_clip_frac: float = 0.0
+    trajectory_path: str | None = None
+    determinism_report: dict[str, Any] | None = None
 
 
 def compute_grpo_loss(
@@ -562,6 +611,9 @@ def train_grpo(
     | None = None,
     optimizer: torch.optim.Optimizer | None = None,
     device: torch.device | str | None = None,
+    step_callback: Callable[[int, nn.Module, RolloutBatch, Any], None] | None = None,
+    trajectory_recorder: StepTrajectoryRecorder | None = None,
+    step_plans: Sequence[Any] | None = None,
 ) -> GRPOTrainResult:
     """Run white-box GRPO / Dr.GRPO with explicit Reference / Old / Current policy separation.
 
@@ -581,10 +633,36 @@ def train_grpo(
     if not examples:
         raise ValueError("examples must be non-empty.")
 
-    torch.manual_seed(config.seed)
-    if torch.cuda.is_available():
-        torch.cuda.manual_seed_all(config.seed)
-    rng = random.Random(config.seed)
+    det_report: dict[str, Any] | None = None
+    if config.deterministic_mode:
+        det_cfg = DeterminismConfig(
+            enabled=True,
+            strict_algorithms=True,
+            warn_only=config.deterministic_warn_only,
+            attention_backend=config.deterministic_attention_backend,
+            precision="bf16" if config.bf16 else "fp32",
+            separate_rollout_rng=True,
+        )
+        det_report = apply_determinism_mode(det_cfg)
+
+    effective_schedule_seed = (
+        config.seed if config.schedule_seed is None else config.schedule_seed
+    )
+    effective_rollout_seed = (
+        config.seed if config.rollout_seed is None else config.rollout_seed
+    )
+    effective_optimizer_seed = (
+        config.seed if config.optimizer_seed is None else config.optimizer_seed
+    )
+    isolate_rngs = bool(
+        config.deterministic_mode
+        or config.per_prompt_rollout_rng
+        or config.rollout_seed is not None
+        or config.optimizer_seed is not None
+    )
+
+    seed_all_rngs(effective_optimizer_seed)
+    rng = random.Random(effective_schedule_seed)
 
     if device is None:
         first_param = next(policy_model.parameters(), None)
@@ -592,6 +670,22 @@ def train_grpo(
     else:
         target_device = torch.device(device)
         policy_model.to(target_device)
+
+    rollout_rng_snapshot: dict[str, Any] | None = None
+    train_rng_snapshot: dict[str, Any] | None = None
+    if isolate_rngs:
+        train_rng_snapshot = capture_rng_state(target_device)
+        seed_all_rngs(effective_rollout_seed)
+        rollout_rng_snapshot = capture_rng_state(target_device)
+        restore_rng_state(train_rng_snapshot)
+
+    recorder = trajectory_recorder
+    if recorder is None and config.record_trajectory:
+        recorder = StepTrajectoryRecorder()
+    if recorder is not None:
+        recorder.determinism_report = dict(det_report) if det_report is not None else {}
+        _activate_policy_if_managed(ref_policy)
+        recorder.initial_params_digest = trainable_params_digest(policy_model)
 
     _activate_policy_if_managed(ref_policy)
     trainable_params = [p for p in policy_model.parameters() if p.requires_grad]
@@ -633,6 +727,8 @@ def train_grpo(
         max_prompt_tokens=config.max_prompt_tokens,
         temperature=config.temperature,
         top_p=config.top_p,
+        top_k=config.top_k,
+        repetition_penalty=config.repetition_penalty,
         do_sample=config.do_sample,
         bf16=use_bf16,
         compute_logprobs=False,
@@ -657,39 +753,110 @@ def train_grpo(
     history: list[GRPOStepMetrics] = []
     total_rollouts = 0
     total_generated_tokens = 0
+    prompt_occurrences: dict[str, int] = {}
+
+    if step_plans is not None and len(step_plans) < config.num_steps:
+        raise ValueError(
+            f"step_plans length {len(step_plans)} < config.num_steps {config.num_steps}."
+        )
 
     for step in range(config.num_steps):
         t_step0 = time.perf_counter()
 
-        # Select prompts_per_step examples (cycling deterministically if pool is small)
-        step_examples: list[TaskExample] = []
-        for _ in range(config.prompts_per_step):
-            if cursor >= len(pool_order):
-                pool_order = list(range(len(example_pool)))
-                if config.shuffle:
-                    rng.shuffle(pool_order)
-                cursor = 0
-            step_examples.append(example_pool[pool_order[cursor]])
-            cursor += 1
+        # Select prompts_per_step examples (from explicit step_plans or pool)
+        current_plan = None if step_plans is None else step_plans[step]
+        if current_plan is not None:
+            step_examples = list(
+                current_plan.examples if hasattr(current_plan, "examples") else current_plan
+            )
+        else:
+            step_examples = []
+            for _ in range(config.prompts_per_step):
+                if cursor >= len(pool_order):
+                    pool_order = list(range(len(example_pool)))
+                    if config.shuffle:
+                        rng.shuffle(pool_order)
+                    cursor = 0
+                step_examples.append(example_pool[pool_order[cursor]])
+                cursor += 1
 
         # ------------------------------------------------------------------
         # Phase 1: Rollout sampling under active policy (eval, no_grad, KV cache)
         # ------------------------------------------------------------------
         _activate_policy_if_managed(ref_policy)
-        batch: RolloutBatch = sample_group_rollouts(
-            policy_model,
-            step_examples,
-            verifier,
-            sampler_cfg,
-            tokenizer=tokenizer,
-            step=step,
-            evaluator=evaluator,
-            prompt_formatter=prompt_formatter,
-            pad_token_id=pad_token_id,
-            eos_token_id=eos_token_id,
-            generator=generator,
-            device=target_device,
+        if isolate_rngs and rollout_rng_snapshot is not None:
+            train_rng_snapshot = capture_rng_state(target_device)
+            restore_rng_state(rollout_rng_snapshot)
+        rng_before_rollout = (
+            rng_state_digests(target_device) if recorder is not None else {}
         )
+        if config.per_prompt_rollout_rng:
+            from verirl.algorithms.action_margin import derive_prompt_rollout_seed
+
+            step_pids = [ex.prompt_id for ex in step_examples]
+            if len(set(step_pids)) != len(step_pids):
+                raise ValueError(
+                    f"Duplicate prompt_id within a single step {step} with "
+                    f"per_prompt_rollout_rng=True: {step_pids}"
+                )
+            sub_groups = []
+            sub_records = []
+            gen_sec_acc = 0.0
+            gen_tok_acc = 0
+            resolved_pad = 0
+            for ex in step_examples:
+                occ = prompt_occurrences.get(ex.prompt_id, 0)
+                prompt_occurrences[ex.prompt_id] = occ + 1
+                p_seed = derive_prompt_rollout_seed(effective_rollout_seed, ex.prompt_id, occ)
+                seed_all_rngs(p_seed)
+                sub_batch = sample_group_rollouts(
+                    policy_model,
+                    [ex],
+                    verifier,
+                    sampler_cfg,
+                    tokenizer=tokenizer,
+                    step=step,
+                    evaluator=evaluator,
+                    prompt_formatter=prompt_formatter,
+                    pad_token_id=pad_token_id,
+                    eos_token_id=eos_token_id,
+                    generator=generator,
+                    device=target_device,
+                )
+                sub_groups.extend(sub_batch.groups)
+                sub_records.extend(sub_batch.records)
+                gen_sec_acc += sub_batch.generation_time_sec
+                gen_tok_acc += sub_batch.total_generated_tokens
+                resolved_pad = sub_batch.pad_token_id
+            batch = RolloutBatch(
+                step=step,
+                groups=tuple(sub_groups),
+                records=tuple(sub_records),
+                pad_token_id=resolved_pad,
+                generation_time_sec=gen_sec_acc,
+                total_generated_tokens=gen_tok_acc,
+            )
+        else:
+            batch = sample_group_rollouts(
+                policy_model,
+                step_examples,
+                verifier,
+                sampler_cfg,
+                tokenizer=tokenizer,
+                step=step,
+                evaluator=evaluator,
+                prompt_formatter=prompt_formatter,
+                pad_token_id=pad_token_id,
+                eos_token_id=eos_token_id,
+                generator=generator,
+                device=target_device,
+            )
+        rng_after_rollout = (
+            rng_state_digests(target_device) if recorder is not None else {}
+        )
+        if isolate_rngs and train_rng_snapshot is not None:
+            rollout_rng_snapshot = capture_rng_state(target_device)
+            restore_rng_state(train_rng_snapshot)
         total_rollouts += batch.num_completions
         total_generated_tokens += batch.total_generated_tokens
 
@@ -721,7 +888,7 @@ def train_grpo(
         )
 
         with _reference_context_for(policy_model, ref_policy) as ref_model:
-            ref_logps_cpu, _, _, _, _ = _score_logprobs_in_microbatches(
+            ref_logps_cpu, _, _, ref_mean_lp_cpu, _ = _score_logprobs_in_microbatches(
                 ref_model,
                 input_ids_cpu,
                 attn_mask_cpu,
@@ -776,6 +943,27 @@ def train_grpo(
             idx for idx, is_act in enumerate(adv_out.active_mask.tolist()) if is_act
         ]
 
+        step_traj_rec: dict[str, Any] | None = None
+        if recorder is not None:
+            step_traj_rec = recorder.start_step(
+                step=step,
+                rng_before_rollout=rng_before_rollout,
+                prompt_ids=[ex.prompt_id for ex in step_examples],
+                input_token_ids=flat_prompts,
+                generated_token_ids=flat_completions,
+                rng_after_rollout=rng_after_rollout,
+                task_rewards=task_rewards,
+                aux_rewards=aux_rewards,
+                total_rewards=total_rewards,
+                applied_advantages=[float(x) for x in adv_out.advantages.tolist()],
+                old_logprobs=old_logps_cpu,
+                old_logprob_means=[float(x) for x in old_mean_lp_cpu.tolist()],
+                ref_logprobs=ref_logps_cpu,
+                ref_logprob_means=[float(x) for x in ref_mean_lp_cpu.tolist()],
+                all_wrong_aux_var_groups=adv_out.all_wrong_aux_var_groups,
+                effective_groups=adv_out.effective_groups,
+            )
+
         # ------------------------------------------------------------------
         # Phase 4: Inner GRPO gradient updates on Current Policy
         # ------------------------------------------------------------------
@@ -796,18 +984,28 @@ def train_grpo(
         agg_clipped_tokens = 0.0
         agg_kl_tok_sum = 0.0
         agg_ent_tok_sum = 0.0
+        agg_aux_loss_sum = 0.0
+        last_aux_stats: dict[str, float] = {}
         inner_updates_run = 0
         last_lr = float(opt.param_groups[0]["lr"])
 
-        if active_indices:
+        use_aux_loss = config.aux_loss_mode != "none" and config.aux_loss_weight > 0.0
+        if active_indices or use_aux_loss:
             num_active_seqs = len(active_indices)
             fixed_comp_len = config.max_new_tokens
+            formatted_step_prompts = [
+                prompt_formatter(ex) if prompt_formatter is not None else ex.prompt
+                for ex in step_examples
+            ]
 
             for _inner in range(config.inner_updates):
                 opt.zero_grad(set_to_none=True)
                 inner_loss_val = 0.0
                 inner_pol_val = 0.0
                 inner_kl_val = 0.0
+                inner_kl_tok_sum = 0.0
+                inner_tok_cnt = 0
+                inner_curr_lp_means: list[float] = []
                 inner_had_tokens = False
 
                 for mb_start in range(0, num_active_seqs, config.train_micro_batch_size):
@@ -872,18 +1070,115 @@ def train_grpo(
                         agg_clipped_tokens += loss_out.clip_frac * toks
                         agg_kl_tok_sum += loss_out.kl_mean * toks
                         agg_ent_tok_sum += loss_out.entropy_mean * toks
+                        inner_kl_tok_sum += loss_out.kl_mean * toks
+                        inner_tok_cnt += toks
+                        if step_traj_rec is not None:
+                            inner_curr_lp_means.extend(
+                                [float(x) for x in pi_out.mean_logprobs.detach().cpu().tolist()]
+                            )
 
                     del mb_ids, mb_attn, mb_comp, mb_old_lp, mb_ref_lp, mb_adv, pi_out, loss_out
 
+                # Optional V3 auxiliary loss (paired_margin or matched-supervision action_ce)
+                if use_aux_loss:
+                    from verirl.algorithms.action_margin import (
+                        compute_action_ce_loss,
+                        compute_paired_action_margin_loss,
+                    )
+
+                    aux_loss_tensor: torch.Tensor | None = None
+                    if config.aux_loss_mode == "paired_margin":
+                        if current_plan is not None and hasattr(current_plan, "complete_indices"):
+                            c_idxs = list(current_plan.complete_indices)
+                            m_idxs = list(current_plan.missing_indices)
+                            if len(c_idxs) != len(m_idxs) or not c_idxs:
+                                raise ValueError("Invalid complete/missing pair indices in plan.")
+                        else:
+                            c_idxs = [
+                                i
+                                for i, ex in enumerate(step_examples)
+                                if ex.expected_action == "call"
+                            ]
+                            m_idxs = [
+                                i
+                                for i, ex in enumerate(step_examples)
+                                if ex.expected_action == "clarify"
+                            ]
+                            if len(c_idxs) != len(m_idxs):
+                                raise ValueError(
+                                    f"paired_margin requires balanced (call, clarify) pairs in "
+                                    f"step {step}; got {len(c_idxs)} call vs {len(m_idxs)} clarify."
+                                )
+                        n_pairs = len(c_idxs)
+                        if n_pairs > 0:
+                            aux_loss_tensor, last_aux_stats = compute_paired_action_margin_loss(
+                                policy_model,
+                                tokenizer,
+                                [formatted_step_prompts[c_idxs[k]] for k in range(n_pairs)],
+                                [formatted_step_prompts[m_idxs[k]] for k in range(n_pairs)],
+                                margin=config.action_margin,
+                                use_length_norm=config.action_margin_length_norm,
+                                max_prompt_tokens=config.max_prompt_tokens,
+                                bf16=use_bf16,
+                            )
+                    elif config.aux_loss_mode == "action_ce":
+                        aux_loss_tensor, last_aux_stats = compute_action_ce_loss(
+                            policy_model,
+                            tokenizer,
+                            formatted_step_prompts,
+                            [ex.expected_action for ex in step_examples],
+                            use_length_norm=config.action_margin_length_norm,
+                            max_prompt_tokens=config.max_prompt_tokens,
+                            bf16=use_bf16,
+                        )
+                    if aux_loss_tensor is not None:
+                        scaled_aux = aux_loss_tensor * float(config.aux_loss_weight)
+                        if scaled_aux.requires_grad:
+                            scaled_aux.backward()
+                            inner_had_tokens = True
+                        aux_val = float(aux_loss_tensor.detach().item())
+                        agg_aux_loss_sum += aux_val
+                        inner_loss_val += aux_val * float(config.aux_loss_weight)
+
                 if inner_had_tokens:
+                    grads_pre_digest = (
+                        trainable_grads_digest(policy_model)
+                        if step_traj_rec is not None
+                        else {}
+                    )
                     grad_norm = float(
                         torch.nn.utils.clip_grad_norm_(
                             trainable_params, config.max_grad_norm
                         ).item()
                     )
+                    grad_norm_post = (
+                        float(trainable_grads_digest(policy_model)["l2_norm"])
+                        if step_traj_rec is not None
+                        else grad_norm
+                    )
                     last_lr = float(opt.param_groups[0]["lr"])
                     opt.step()
                     scheduler.step()
+
+                    if step_traj_rec is not None and recorder is not None:
+                        recorder.record_inner_update(
+                            step_traj_rec,
+                            inner_idx=_inner,
+                            current_logprob_means=inner_curr_lp_means,
+                            kl_mean=(
+                                inner_kl_tok_sum / inner_tok_cnt
+                                if inner_tok_cnt > 0
+                                else 0.0
+                            ),
+                            loss=inner_loss_val,
+                            policy_loss=inner_pol_val,
+                            kl_loss=inner_kl_val,
+                            grad_norm_pre_clip=grad_norm,
+                            grad_norm_post_clip=grad_norm_post,
+                            grads_digest_pre_clip=grads_pre_digest,
+                            params_after_step_digest=trainable_params_digest(policy_model),
+                            optimizer_after_step_digest=optimizer_state_digest(opt),
+                        )
 
                     agg_loss_sum += inner_loss_val
                     agg_pol_loss_sum += inner_pol_val
@@ -941,14 +1236,21 @@ def train_grpo(
             inner_updates_run=inner_updates_run,
             generation_time_sec=batch.generation_time_sec,
             step_time_sec=step_sec,
+            aux_loss_mean=agg_aux_loss_sum / denom_updates if inner_updates_run > 0 else 0.0,
+            aux_loss_stats=dict(last_aux_stats),
         )
         history.append(metrics)
+        if step_callback is not None:
+            step_callback(step + 1, policy_model, batch_with_stats, adv_out)
 
+    traj_path: Path | None = None
     if out_dir is not None:
         metrics_path = out_dir / "metrics.jsonl"
         with metrics_path.open("w", encoding="utf-8", newline="\n") as handle:
             for item in history:
                 handle.write(json.dumps(item.to_dict(), ensure_ascii=False) + "\n")
+        if recorder is not None:
+            traj_path = recorder.save(out_dir / "trajectory_audit.json")
         if config.save_checkpoint:
             _save_model_artifacts(policy_model, out_dir / "checkpoint", tokenizer=tokenizer)
 
@@ -962,4 +1264,6 @@ def train_grpo(
         final_mean_task_reward=history[-1].mean_task_reward if history else 0.0,
         final_kl_mean=history[-1].kl_mean if history else 0.0,
         final_clip_frac=history[-1].clip_frac if history else 0.0,
+        trajectory_path=str(traj_path) if traj_path is not None else None,
+        determinism_report=det_report,
     )

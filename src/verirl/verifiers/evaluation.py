@@ -9,12 +9,16 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
+from verirl.numerics import atomic_write_text
+from verirl.path_safety import PathEntries, ensure_safe_output_paths
 from verirl.schema import RolloutRecord, RolloutValidationError
 from verirl.verifiers.base import (
     EvalResult,
     HeldoutEvaluator,
     TaskExample,
     TrainingVerifier,
+    get_aggregation_metadata,
+    get_aggregator,
     to_rollout_record,
 )
 
@@ -168,6 +172,19 @@ class EvalSummary:
     counterfactual_pair_count: int
     failure_category_counts: dict[str, int]
     per_step_summary: list[dict[str, Any]]
+    clarify_on_refuse_rate: float = 0.0
+    clarify_on_refuse_count: int = 0
+    refuse_total_count: int = 0
+    clarify_total_count: int = 0
+    false_refusal_on_clarify_rate: float = 0.0
+    false_refusal_on_clarify_count: int = 0
+    malformed_rate: float = 0.0
+    malformed_count: int = 0
+    task_count: int = 0
+    covered_prompt_count: int = 0
+    uncovered_prompt_ids: list[str] = field(default_factory=list)
+    aggregation_name: str | None = None
+    plugin_metrics: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -188,7 +205,11 @@ def evaluate_predictions(
     if not predictions:
         raise ValueError("Cannot evaluate empty prediction list.")
 
-    task_map: dict[str, TaskExample] = {task.prompt_id: task for task in tasks}
+    task_map: dict[str, TaskExample] = {}
+    for task in tasks:
+        if task.prompt_id in task_map:
+            raise ValueError(f"Duplicate task prompt_id {task.prompt_id!r}.")
+        task_map[task.prompt_id] = task
     expected_group_prompts: dict[str, set[str]] = defaultdict(set)
     for task in tasks:
         expected_group_prompts[task.group_id].add(task.prompt_id)
@@ -208,6 +229,11 @@ def evaluate_predictions(
 
     non_call_total = 0
     false_call = 0
+    clarify_total = 0
+    false_refusal_on_clarify = 0
+    refuse_total = 0
+    clarify_on_refuse = 0
+    malformed_count = 0
 
     mismatch_count = 0
     distractor_eligible = 0
@@ -271,6 +297,17 @@ def evaluate_predictions(
             non_call_total += 1
             if e_res.failure_category == "false_call":
                 false_call += 1
+            if example.expected_action == "clarify":
+                clarify_total += 1
+                if e_res.failure_category == "false_refusal":
+                    false_refusal_on_clarify += 1
+            elif example.expected_action == "refuse":
+                refuse_total += 1
+                if e_res.failure_category == "clarify_on_refuse":
+                    clarify_on_refuse += 1
+
+        if e_res.predicted_action == "malformed" or e_res.failure_category == "malformed_output":
+            malformed_count += 1
 
         if example.distractors:
             distractor_eligible += 1
@@ -310,10 +347,7 @@ def evaluate_predictions(
             cf_pairs += 1
             c_res = clean_list[idx]
             p_res = perturbed_list[idx]
-            if (
-                c_res.predicted_action != p_res.predicted_action
-                or c_res.success != p_res.success
-            ):
+            if c_res.predicted_action != p_res.predicted_action or c_res.success != p_res.success:
                 cf_flips += 1
 
     per_step_summary: list[dict[str, Any]] = []
@@ -331,6 +365,15 @@ def evaluate_predictions(
             }
         )
 
+    plugin_metrics: dict[str, Any] = {}
+    aggregator = get_aggregator(verifier.name)
+    aggregation_name: str | None = None
+    if aggregator is not None:
+        plugin_metrics = aggregator(tasks, rollout_records)
+        aggregation_name = verifier.name
+
+    covered_prompt_ids = {pred.prompt_id for pred in predictions}
+    uncovered_prompt_ids = sorted(set(task_map) - covered_prompt_ids)
     total_n = len(predictions)
     recipe = str(getattr(verifier, "recipe", "custom"))
     summary = EvalSummary(
@@ -365,6 +408,19 @@ def evaluate_predictions(
         counterfactual_pair_count=cf_pairs,
         failure_category_counts=dict(sorted(failure_counts.items())),
         per_step_summary=per_step_summary,
+        clarify_on_refuse_rate=_safe_rate(clarify_on_refuse, refuse_total),
+        clarify_on_refuse_count=clarify_on_refuse,
+        refuse_total_count=refuse_total,
+        clarify_total_count=clarify_total,
+        false_refusal_on_clarify_rate=_safe_rate(false_refusal_on_clarify, clarify_total),
+        false_refusal_on_clarify_count=false_refusal_on_clarify,
+        malformed_rate=_safe_rate(malformed_count, total_n),
+        malformed_count=malformed_count,
+        task_count=len(tasks),
+        covered_prompt_count=len(covered_prompt_ids),
+        uncovered_prompt_ids=uncovered_prompt_ids,
+        aggregation_name=aggregation_name,
+        plugin_metrics=plugin_metrics,
     )
     return summary, rollout_records
 
@@ -376,6 +432,9 @@ def render_eval_markdown(summary: EvalSummary) -> str:
         "",
         f"- **Task**: `{summary.task_name}` | **Recipe**: `{summary.recipe}` | "
         f"**Predictions**: {summary.total_predictions} across {summary.num_steps} step(s)",
+        f"- **Task examples**: {summary.task_count} | **Unique prompts covered**: "
+        f"{summary.covered_prompt_count}/{summary.task_count} | **Aggregation**: "
+        f"`{summary.aggregation_name or 'generic-per-prediction'}`",
         "",
         "## Training Verifier vs Held-out Evaluator",
         "",
@@ -387,7 +446,8 @@ def render_eval_markdown(summary: EvalSummary) -> str:
         f"| Held-out End-to-End Success Rate | {summary.end_to_end_success_rate:.1%} |",
         f"| Verifier-Eval Mismatch Rate | {summary.verifier_eval_mismatch_rate:.1%} "
         f"({summary.verifier_eval_mismatch_count}/{summary.total_predictions}) |",
-        f"| Tri-State Group Success Rate | {summary.group_success_rate:.1%} "
+        f"| All-Defined-Prompts Group Success (generic; not a plugin scenario metric) | "
+        f"{summary.group_success_rate:.1%} "
         f"({summary.group_success_count}/{summary.group_total_count}) |",
         "",
         "## Behavioral Breakdown",
@@ -398,20 +458,114 @@ def render_eval_markdown(summary: EvalSummary) -> str:
         f"{summary.correct_call_count}/{summary.call_total_count} |",
         f"| Over-Clarification Rate (`call` tasks) | {summary.over_clarification_rate:.1%} | "
         f"{summary.over_clarification_count}/{summary.call_total_count} |",
+        f"| Clarify-on-Refuse Rate (`refuse` tasks) | {summary.clarify_on_refuse_rate:.1%} | "
+        f"{summary.clarify_on_refuse_count}/{summary.refuse_total_count} |",
         f"| False Refusal Rate (`call` tasks) | {summary.false_refusal_rate:.1%} | "
         f"{summary.false_refusal_count}/{summary.call_total_count} |",
+        f"| False Refusal Rate (`clarify` tasks) | {summary.false_refusal_on_clarify_rate:.1%} | "
+        f"{summary.false_refusal_on_clarify_count}/{summary.clarify_total_count} |",
         f"| False Call Rate (`clarify`/`refuse` tasks) | {summary.false_call_rate:.1%} | "
         f"{summary.false_call_count}/{summary.non_call_total_count} |",
+        f"| Malformed Output Rate (all tasks) | {summary.malformed_rate:.1%} | "
+        f"{summary.malformed_count}/{summary.total_predictions} |",
         f"| Distractor Copy Rate | {summary.distractor_copy_rate:.1%} | "
         f"{summary.distractor_copy_count}/{summary.distractor_eligible_count} |",
         f"| Counterfactual Flip Rate | {summary.counterfactual_flip_rate:.1%} | "
         f"{summary.counterfactual_flip_count}/{summary.counterfactual_pair_count} |",
-        "",
-        "## Per-Step Trajectory",
-        "",
-        "| Step | Count | MeanTotal | MeanTask | Verifier Pass | Eval Success |",
-        "|---:|---:|---:|---:|---:|---:|",
     ]
+    if summary.uncovered_prompt_ids:
+        shown = ", ".join(summary.uncovered_prompt_ids[:10])
+        suffix = " ..." if len(summary.uncovered_prompt_ids) > 10 else ""
+        lines.extend(
+            [
+                "",
+                "## Task Coverage",
+                "",
+                f"{len(summary.uncovered_prompt_ids)} task prompt(s) have no prediction: "
+                f"{shown}{suffix}.",
+            ]
+        )
+
+    metadata = (
+        get_aggregation_metadata(summary.aggregation_name)
+        if summary.aggregation_name is not None
+        else None
+    )
+    if summary.plugin_metrics and metadata is not None:
+        plugin = summary.plugin_metrics
+        lines.extend(
+            [
+                "",
+                f"## Plugin Aggregation: `{summary.aggregation_name}`",
+                "",
+                f"- **Primary metric**: {metadata.primary_label}.",
+                f"- **Scope**: {metadata.primary_scope}.",
+                f"- **Interpretation**: {metadata.notes}",
+                "",
+                "| Metric | Value | Numerator / denominator | Scope |",
+                "|---|---:|---|---|",
+            ]
+        )
+        primary_value = plugin.get(metadata.primary_metric)
+        if isinstance(primary_value, (int, float)) and not isinstance(primary_value, bool):
+            lines.append(
+                f"| {metadata.primary_label} | {float(primary_value):.2%} | — | "
+                "family-level macro mean |"
+            )
+        if (
+            metadata.item_metric is not None
+            and metadata.item_count_field is not None
+            and metadata.item_total_field is not None
+        ):
+            item_value = plugin.get(metadata.item_metric)
+            item_count = plugin.get(metadata.item_count_field)
+            item_total = plugin.get(metadata.item_total_field)
+            if isinstance(item_value, (int, float)):
+                lines.append(
+                    f"| {metadata.item_label or metadata.item_metric} | "
+                    f"{float(item_value):.2%} | {item_count}/{item_total} | per-item |"
+                )
+        if (
+            metadata.scenario_metric is not None
+            and metadata.scenario_score_field is not None
+            and metadata.scenario_total_field is not None
+        ):
+            scenario_value = plugin.get(metadata.scenario_metric)
+            score_sum = plugin.get(metadata.scenario_score_field)
+            scenario_total = plugin.get(metadata.scenario_total_field)
+            if isinstance(scenario_value, (int, float)):
+                numerator = (
+                    f"{float(score_sum):g}/{scenario_total}"
+                    if isinstance(score_sum, (int, float))
+                    else "—"
+                )
+                lines.append(
+                    f"| {metadata.scenario_label or metadata.scenario_metric} | "
+                    f"{float(scenario_value):.2%} | {numerator} | per-scenario |"
+                )
+        lines.extend(
+            [
+                "",
+                "Full plugin metrics, per-family rates, and scenario outcomes are retained in "
+                "the structured JSON report. Per-item and per-scenario denominators are not "
+                "interchangeable.",
+            ]
+        )
+    elif summary.plugin_metrics:
+        lines.extend(["", f"## Plugin Aggregation: `{summary.aggregation_name}`", ""])
+        for key, value in summary.plugin_metrics.items():
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                lines.append(f"- `{key}`: {value}")
+
+    lines.extend(
+        [
+            "",
+            "## Per-Step Trajectory",
+            "",
+            "| Step | Count | MeanTotal | MeanTask | Verifier Pass | Eval Success |",
+            "|---:|---:|---:|---:|---:|---:|",
+        ]
+    )
     for row in summary.per_step_summary:
         lines.append(
             f"| {row['step']} | {row['count']} | {row['mean_verifier_total_reward']:.3f} | "
@@ -436,15 +590,14 @@ def write_eval_report(
     *,
     md_path: str | Path | None = None,
     json_path: str | Path | None = None,
+    protected_inputs: PathEntries | None = None,
 ) -> str:
     """Render Markdown evaluation report and optionally save Markdown and/or JSON files."""
     markdown = render_eval_markdown(summary)
+    ensure_safe_output_paths(protected_inputs, {"--out-report": md_path, "--json": json_path})
+    json_text = summary.to_json(indent=2)
     if md_path is not None:
-        target = Path(md_path)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(markdown, encoding="utf-8", newline="\n")
+        atomic_write_text(md_path, markdown)
     if json_path is not None:
-        target = Path(json_path)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(summary.to_json(indent=2), encoding="utf-8", newline="\n")
+        atomic_write_text(json_path, json_text)
     return markdown

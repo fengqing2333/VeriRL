@@ -1,0 +1,520 @@
+{
+  "schema": "verirl-v5.1-validation-matrix",
+  "tolerance": 1e-05,
+  "synthetic_benchmark_separate": true,
+  "configurations": [
+    {
+      "config_id": "A_expanded_baseline",
+      "model": "Qwen2.5-1.5B-Instruct",
+      "configuration": {
+        "max_steps": 25,
+        "per_device_train_batch_size": 16,
+        "gradient_accumulation_steps": 1,
+        "steps_per_generation": 1,
+        "num_generations": 4,
+        "max_completion_length": 16,
+        "learning_rate": 1e-06,
+        "beta": 0.0,
+        "loss_type": "grpo",
+        "scale_rewards": "group",
+        "multi_objective_aggregation": "sum_then_normalize",
+        "reward_weights": [
+          1.0,
+          0.25
+        ],
+        "num_iterations": 1,
+        "temperature": 1.0,
+        "top_p": 1.0,
+        "logging_steps": 1,
+        "log_completions": true,
+        "log_unique_prompts": false,
+        "seed": 17
+      },
+      "steps": 25,
+      "native_files": 25,
+      "native_rows": 400,
+      "sidecar_rows": 400,
+      "records": 400,
+      "complete_groups": 100,
+      "unique_prompt_ids": 100,
+      "unique_prompt_repetitions": 1.0,
+      "audit": {
+        "verdict": "consistent",
+        "compared_groups": 100,
+        "compared_records": 400,
+        "max_abs_deviation": 3.373308410381526e-08,
+        "tolerance": 1e-05
+      },
+      "independent_audit": {
+        "verdict_passed": true,
+        "total_groups": 100,
+        "max_abs_deviation": 3.373308410381526e-08,
+        "mean_abs_deviation": 1.2713692322530169e-09,
+        "deviation_quantiles": {
+          "p50": 0.0,
+          "p90": 6.7876115283915794e-09,
+          "p95": 6.806142316406749e-09,
+          "p99": 9.439487858031725e-09,
+          "max": 3.373308410381526e-08
+        },
+        "failed_items": 0
+      },
+      "diagnostic": {
+        "total_groups": 100,
+        "total_zero_var_groups": 83,
+        "all_wrong_aux_var_groups": 3,
+        "independent_eval_labels": 0
+      },
+      "training": {
+        "elapsed_seconds": 15.064091299995198,
+        "peak_vram_mib": 3521.32666015625
+      }
+    },
+    {
+      "config_id": "B1_aux_weight_0.10",
+      "model": "Qwen2.5-1.5B-Instruct",
+      "configuration": {
+        "max_steps": 5,
+        "per_device_train_batch_size": 16,
+        "gradient_accumulation_steps": 1,
+        "steps_per_generation": 1,
+        "num_generations": 4,
+        "max_completion_length": 16,
+        "learning_rate": 1e-06,
+        "beta": 0.0,
+        "loss_type": "grpo",
+        "scale_rewards": "group",
+        "multi_objective_aggregation": "sum_then_normalize",
+        "reward_weights": [
+          1.0,
+          0.1
+        ],
+        "num_iterations": 1,
+        "temperature": 1.0,
+        "top_p": 1.0,
+        "logging_steps": 1,
+        "log_completions": true,
+        "log_unique_prompts": false,
+        "seed": 17
+      },
+      "steps": 5,
+      "native_files": 5,
+      "native_rows": 80,
+      "sidecar_rows": 80,
+      "records": 80,
+      "complete_groups": 20,
+      "unique_prompt_ids": 20,
+      "unique_prompt_repetitions": 1.0,
+      "audit": {
+        "verdict": "consistent",
+        "compared_groups": 20,
+        "compared_records": 80,
+        "max_abs_deviation": 5.2817033246999046e-08,
+        "tolerance": 1e-05
+      },
+      "independent_audit": {
+        "verdict_passed": true,
+        "total_groups": 20,
+        "max_abs_deviation": 5.2817033246999046e-08,
+        "mean_abs_deviation": 2.438939455257083e-09,
+        "deviation_quantiles": {
+          "p50": 0.0,
+          "p90": 0.0,
+          "p95": 6.806142316406749e-09,
+          "p99": 5.2817033246999046e-08,
+          "max": 5.2817033246999046e-08
+        },
+        "failed_items": 0
+      },
+      "diagnostic": {
+        "total_groups": 20,
+        "total_zero_var_groups": 18,
+        "all_wrong_aux_var_groups": 0,
+        "independent_eval_labels": 0
+      },
+      "training": {
+        "elapsed_seconds": 3.263726000004681,
+        "peak_vram_mib": 3248.4765625
+      }
+    },
+    {
+      "config_id": "B2_aux_weight_1.00",
+      "model": "Qwen2.5-1.5B-Instruct",
+      "configuration": {
+        "max_steps": 5,
+        "per_device_train_batch_size": 16,
+        "gradient_accumulation_steps": 1,
+        "steps_per_generation": 1,
+        "num_generations": 4,
+        "max_completion_length": 16,
+        "learning_rate": 1e-06,
+        "beta": 0.0,
+        "loss_type": "grpo",
+        "scale_rewards": "group",
+        "multi_objective_aggregation": "sum_then_normalize",
+        "reward_weights": [
+          1.0,
+          1.0
+        ],
+        "num_iterations": 1,
+        "temperature": 1.0,
+        "top_p": 1.0,
+        "logging_steps": 1,
+        "log_completions": true,
+        "log_unique_prompts": false,
+        "seed": 17
+      },
+      "steps": 5,
+      "native_files": 5,
+      "native_rows": 80,
+      "sidecar_rows": 80,
+      "records": 80,
+      "complete_groups": 20,
+      "unique_prompt_ids": 20,
+      "unique_prompt_repetitions": 1.0,
+      "audit": {
+        "verdict": "consistent",
+        "compared_groups": 20,
+        "compared_records": 80,
+        "max_abs_deviation": 9.439487858031725e-09,
+        "tolerance": 1e-05
+      },
+      "independent_audit": {
+        "verdict_passed": true,
+        "total_groups": 20,
+        "max_abs_deviation": 9.439487858031725e-09,
+        "mean_abs_deviation": 7.450580610801616e-10,
+        "deviation_quantiles": {
+          "p50": 0.0,
+          "p90": 0.0,
+          "p95": 6.7876115283915794e-09,
+          "p99": 9.439487858031725e-09,
+          "max": 9.439487858031725e-09
+        },
+        "failed_items": 0
+      },
+      "diagnostic": {
+        "total_groups": 20,
+        "total_zero_var_groups": 18,
+        "all_wrong_aux_var_groups": 0,
+        "independent_eval_labels": 0
+      },
+      "training": {
+        "elapsed_seconds": 3.449393799994141,
+        "peak_vram_mib": 3248.4765625
+      }
+    },
+    {
+      "config_id": "C1_normalization_none",
+      "model": "Qwen2.5-1.5B-Instruct",
+      "configuration": {
+        "max_steps": 5,
+        "per_device_train_batch_size": 16,
+        "gradient_accumulation_steps": 1,
+        "steps_per_generation": 1,
+        "num_generations": 4,
+        "max_completion_length": 16,
+        "learning_rate": 1e-06,
+        "beta": 0.0,
+        "loss_type": "grpo",
+        "scale_rewards": "none",
+        "multi_objective_aggregation": "sum_then_normalize",
+        "reward_weights": [
+          1.0,
+          0.25
+        ],
+        "num_iterations": 1,
+        "temperature": 1.0,
+        "top_p": 1.0,
+        "logging_steps": 1,
+        "log_completions": true,
+        "log_unique_prompts": false,
+        "seed": 17
+      },
+      "steps": 5,
+      "native_files": 5,
+      "native_rows": 80,
+      "sidecar_rows": 80,
+      "records": 80,
+      "complete_groups": 20,
+      "unique_prompt_ids": 20,
+      "unique_prompt_repetitions": 1.0,
+      "audit": {
+        "verdict": "consistent",
+        "compared_groups": 20,
+        "compared_records": 80,
+        "max_abs_deviation": 0.0,
+        "tolerance": 1e-05
+      },
+      "independent_audit": {
+        "verdict_passed": true,
+        "total_groups": 20,
+        "max_abs_deviation": 0.0,
+        "mean_abs_deviation": 0.0,
+        "deviation_quantiles": {
+          "p50": 0.0,
+          "p90": 0.0,
+          "p95": 0.0,
+          "p99": 0.0,
+          "max": 0.0
+        },
+        "failed_items": 0
+      },
+      "diagnostic": {
+        "total_groups": 20,
+        "total_zero_var_groups": 18,
+        "all_wrong_aux_var_groups": 0,
+        "independent_eval_labels": 0
+      },
+      "training": {
+        "elapsed_seconds": 3.4443212000041967,
+        "peak_vram_mib": 3248.4765625
+      }
+    },
+    {
+      "config_id": "C2_normalization_batch",
+      "model": "Qwen2.5-1.5B-Instruct",
+      "configuration": {
+        "max_steps": 5,
+        "per_device_train_batch_size": 16,
+        "gradient_accumulation_steps": 1,
+        "steps_per_generation": 1,
+        "num_generations": 4,
+        "max_completion_length": 16,
+        "learning_rate": 1e-06,
+        "beta": 0.0,
+        "loss_type": "grpo",
+        "scale_rewards": "batch",
+        "multi_objective_aggregation": "sum_then_normalize",
+        "reward_weights": [
+          1.0,
+          0.25
+        ],
+        "num_iterations": 1,
+        "temperature": 1.0,
+        "top_p": 1.0,
+        "logging_steps": 1,
+        "log_completions": true,
+        "log_unique_prompts": false,
+        "seed": 17
+      },
+      "steps": 5,
+      "native_files": 5,
+      "native_rows": 80,
+      "sidecar_rows": 80,
+      "records": 80,
+      "complete_groups": 20,
+      "unique_prompt_ids": 20,
+      "unique_prompt_repetitions": 1.0,
+      "audit": {
+        "verdict": "consistent",
+        "compared_groups": 20,
+        "compared_records": 80,
+        "max_abs_deviation": 2.747390421831142e-07,
+        "tolerance": 1e-05
+      },
+      "independent_audit": {
+        "verdict_passed": true,
+        "total_groups": 20,
+        "max_abs_deviation": 2.747390421831142e-07,
+        "mean_abs_deviation": 7.366444627898705e-09,
+        "deviation_quantiles": {
+          "p50": 0.0,
+          "p90": 0.0,
+          "p95": 2.6507795847230398e-08,
+          "p99": 2.747390421831142e-07,
+          "max": 2.747390421831142e-07
+        },
+        "failed_items": 0
+      },
+      "diagnostic": {
+        "total_groups": 20,
+        "total_zero_var_groups": 18,
+        "all_wrong_aux_var_groups": 0,
+        "independent_eval_labels": 0
+      },
+      "training": {
+        "elapsed_seconds": 3.38844350000727,
+        "peak_vram_mib": 3248.4765625
+      }
+    },
+    {
+      "config_id": "D_logging_steps_2",
+      "model": "Qwen2.5-1.5B-Instruct",
+      "configuration": {
+        "max_steps": 10,
+        "per_device_train_batch_size": 16,
+        "gradient_accumulation_steps": 1,
+        "steps_per_generation": 1,
+        "num_generations": 4,
+        "max_completion_length": 16,
+        "learning_rate": 1e-06,
+        "beta": 0.0,
+        "loss_type": "grpo",
+        "scale_rewards": "group",
+        "multi_objective_aggregation": "sum_then_normalize",
+        "reward_weights": [
+          1.0,
+          0.25
+        ],
+        "num_iterations": 1,
+        "temperature": 1.0,
+        "top_p": 1.0,
+        "logging_steps": 2,
+        "log_completions": true,
+        "log_unique_prompts": false,
+        "seed": 17
+      },
+      "steps": 10,
+      "native_files": 5,
+      "native_rows": 80,
+      "sidecar_rows": 160,
+      "generated_complete_groups": 40,
+      "logged_complete_groups": 20,
+      "audit": null,
+      "conversion": {
+        "exit_code": 1,
+        "output_created": false,
+        "message": "python.exe : error: provenance.json: unsupported TRL logging schedule (logging_steps=2). TRL 0.29.1 keeps a bounded deq"
+      },
+      "training": {
+        "elapsed_seconds": 6.528308399996604,
+        "peak_vram_mib": 3521.32666015625
+      }
+    },
+    {
+      "config_id": "E_second_model_0.5B",
+      "model": "Qwen2.5-0.5B-Instruct",
+      "configuration": {
+        "max_steps": 5,
+        "per_device_train_batch_size": 16,
+        "gradient_accumulation_steps": 1,
+        "steps_per_generation": 1,
+        "num_generations": 4,
+        "max_completion_length": 16,
+        "learning_rate": 1e-06,
+        "beta": 0.0,
+        "loss_type": "grpo",
+        "scale_rewards": "group",
+        "multi_objective_aggregation": "sum_then_normalize",
+        "reward_weights": [
+          1.0,
+          0.25
+        ],
+        "num_iterations": 1,
+        "temperature": 1.0,
+        "top_p": 1.0,
+        "logging_steps": 1,
+        "log_completions": true,
+        "log_unique_prompts": false,
+        "seed": 17
+      },
+      "steps": 5,
+      "native_files": 5,
+      "native_rows": 80,
+      "sidecar_rows": 80,
+      "records": 80,
+      "complete_groups": 20,
+      "unique_prompt_ids": 20,
+      "unique_prompt_repetitions": 1.0,
+      "audit": {
+        "verdict": "consistent",
+        "compared_groups": 20,
+        "compared_records": 80,
+        "max_abs_deviation": 6.540461683357535e-08,
+        "tolerance": 1e-05
+      },
+      "independent_audit": {
+        "verdict_passed": true,
+        "total_groups": 20,
+        "max_abs_deviation": 6.540461683357535e-08,
+        "mean_abs_deviation": 6.6840048301708425e-09,
+        "deviation_quantiles": {
+          "p50": 1.3102539608844666e-09,
+          "p90": 2.1801538963028833e-08,
+          "p95": 3.373308410381526e-08,
+          "p99": 6.540461683357535e-08,
+          "max": 6.540461683357535e-08
+        },
+        "failed_items": 0
+      },
+      "diagnostic": {
+        "total_groups": 20,
+        "total_zero_var_groups": 9,
+        "all_wrong_aux_var_groups": 7,
+        "independent_eval_labels": 0
+      },
+      "training": {
+        "elapsed_seconds": 4.413305800000671,
+        "peak_vram_mib": 1469.7900390625
+      }
+    },
+    {
+      "config_id": "shared_5_step_group_base",
+      "model": "Qwen2.5-1.5B-Instruct",
+      "configuration": {
+        "max_steps": 5,
+        "per_device_train_batch_size": 16,
+        "gradient_accumulation_steps": 1,
+        "steps_per_generation": 1,
+        "num_generations": 4,
+        "max_completion_length": 16,
+        "learning_rate": 1e-06,
+        "beta": 0.0,
+        "loss_type": "grpo",
+        "scale_rewards": "group",
+        "multi_objective_aggregation": "sum_then_normalize",
+        "reward_weights": [
+          1.0,
+          0.25
+        ],
+        "num_iterations": 1,
+        "temperature": 1.0,
+        "top_p": 1.0,
+        "logging_steps": 1,
+        "log_completions": true,
+        "log_unique_prompts": false,
+        "seed": 17
+      },
+      "steps": 5,
+      "native_files": 5,
+      "native_rows": 80,
+      "sidecar_rows": 80,
+      "records": 80,
+      "complete_groups": 20,
+      "unique_prompt_ids": 20,
+      "unique_prompt_repetitions": 1.0,
+      "audit": {
+        "verdict": "consistent",
+        "compared_groups": 20,
+        "compared_records": 80,
+        "max_abs_deviation": 9.439487858031725e-09,
+        "tolerance": 1e-05
+      },
+      "independent_audit": {
+        "verdict_passed": true,
+        "total_groups": 20,
+        "max_abs_deviation": 9.439487858031725e-09,
+        "mean_abs_deviation": 7.450580610801616e-10,
+        "deviation_quantiles": {
+          "p50": 0.0,
+          "p90": 0.0,
+          "p95": 6.7876115283915794e-09,
+          "p99": 9.439487858031725e-09,
+          "max": 9.439487858031725e-09
+        },
+        "failed_items": 0
+      },
+      "diagnostic": {
+        "total_groups": 20,
+        "total_zero_var_groups": 18,
+        "all_wrong_aux_var_groups": 0,
+        "independent_eval_labels": 0
+      },
+      "training": {
+        "elapsed_seconds": 3.414024400000926,
+        "peak_vram_mib": 3248.4765625
+      }
+    }
+  ]
+}

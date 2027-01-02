@@ -49,6 +49,8 @@ class RolloutSamplerConfig:
     max_prompt_tokens: int | None = None
     temperature: float = 0.8
     top_p: float = 0.95
+    top_k: int = 0
+    repetition_penalty: float = 1.0
     do_sample: bool = True
     bf16: bool = False
     compute_logprobs: bool = False
@@ -75,6 +77,12 @@ class RolloutSamplerConfig:
             raise ValueError(f"temperature must be >= 0 and finite, got {self.temperature}.")
         if not (0.0 < self.top_p <= 1.0) or not math.isfinite(self.top_p):
             raise ValueError(f"top_p must be in (0, 1], got {self.top_p}.")
+        if self.top_k < 0:
+            raise ValueError(f"top_k must be >= 0, got {self.top_k}.")
+        if self.repetition_penalty <= 0.0 or not math.isfinite(self.repetition_penalty):
+            raise ValueError(
+                f"repetition_penalty must be positive and finite, got {self.repetition_penalty}."
+            )
         if self.kl_estimator not in ("k1", "k3"):
             raise ValueError(
                 f"kl_estimator must be 'k1' or 'k3', got {self.kl_estimator!r}."
@@ -297,18 +305,22 @@ def _trim_generated_tokens(
     eos_token_id: int | None,
     pad_token_id: int,
 ) -> tuple[int, ...]:
-    trimmed: list[int] = []
-    for tok in raw_tokens:
-        tok_int = int(tok)
-        if eos_token_id is not None and tok_int == eos_token_id:
-            trimmed.append(tok_int)
-            break
-        if pad_token_id != eos_token_id and tok_int == pad_token_id:
-            break
-        trimmed.append(tok_int)
-    if not trimmed and raw_tokens:
-        trimmed.append(int(raw_tokens[0]))
-    return tuple(trimmed)
+    """Trim right-side padding after EOS without cutting mid-sequence non-EOS pad tokens."""
+    ints = [int(tok) for tok in raw_tokens]
+    if not ints:
+        return ()
+
+    if eos_token_id is not None:
+        for idx, tok_int in enumerate(ints):
+            if tok_int == eos_token_id:
+                return tuple(ints[: idx + 1])
+
+    # No EOS encountered: strip only trailing right-side padding tokens (never mid-sequence)
+    end = len(ints)
+    if pad_token_id != eos_token_id:
+        while end > 1 and ints[end - 1] == pad_token_id:
+            end -= 1
+    return tuple(ints[:end])
 
 
 def _left_pad_prompt_batch(
@@ -328,28 +340,76 @@ def _left_pad_prompt_batch(
     return input_ids.to(device), attention_mask.to(device)
 
 
-def _sample_next_token(
+def _process_next_token_logits(
     logits: torch.Tensor,
     *,
+    generated_so_far: torch.Tensor | None = None,
     do_sample: bool,
     temperature: float,
     top_p: float,
+    top_k: int = 0,
+    repetition_penalty: float = 1.0,
 ) -> torch.Tensor:
-    if not do_sample or temperature <= 0.0:
-        return logits.argmax(dim=-1)
+    """Apply repetition penalty, temperature, top-k, and top-p warpers to raw next-token logits."""
+    scores = logits.float().clone()
 
-    scaled = logits.float() / max(temperature, 1e-5)
-    probs = torch.softmax(scaled, dim=-1)
+    if repetition_penalty != 1.0 and generated_so_far is not None:
+        for row_idx in range(scores.shape[0]):
+            seen = torch.unique(generated_so_far[row_idx])
+            row_scores = scores[row_idx, seen]
+            penalized = torch.where(
+                row_scores < 0,
+                row_scores * repetition_penalty,
+                row_scores / repetition_penalty,
+            )
+            scores[row_idx, seen] = penalized
+
+    if not do_sample or temperature <= 0.0:
+        return scores
+
+    if temperature != 1.0:
+        scores = scores / max(temperature, 1e-5)
+
+    if top_k > 0 and top_k < scores.shape[-1]:
+        kth_vals = torch.topk(scores, top_k, dim=-1).values[:, -1:].contiguous()
+        scores = scores.masked_fill(scores < kth_vals, float("-inf"))
 
     if top_p < 1.0:
-        sorted_probs, sorted_indices = torch.sort(probs, descending=True, dim=-1)
+        sorted_logits, sorted_indices = torch.sort(scores, descending=True, dim=-1)
+        sorted_probs = torch.softmax(sorted_logits, dim=-1)
         cum_probs = torch.cumsum(sorted_probs, dim=-1)
         remove_mask = (cum_probs - sorted_probs) > top_p
-        sorted_probs = sorted_probs.masked_fill(remove_mask, 0.0)
-        sorted_probs = sorted_probs / sorted_probs.sum(dim=-1, keepdim=True).clamp(min=1e-12)
-        sampled_sorted = torch.multinomial(sorted_probs, num_samples=1).squeeze(-1)
-        return sorted_indices.gather(-1, sampled_sorted.unsqueeze(-1)).squeeze(-1)
+        # Always keep at least the top-1 token
+        remove_mask[:, 0] = False
+        scatter_mask = torch.zeros_like(remove_mask)
+        scatter_mask.scatter_(dim=-1, index=sorted_indices, src=remove_mask)
+        scores = scores.masked_fill(scatter_mask, float("-inf"))
 
+    return scores
+
+
+def _sample_next_token(
+    logits: torch.Tensor,
+    *,
+    generated_so_far: torch.Tensor | None = None,
+    do_sample: bool,
+    temperature: float,
+    top_p: float,
+    top_k: int = 0,
+    repetition_penalty: float = 1.0,
+) -> torch.Tensor:
+    processed = _process_next_token_logits(
+        logits,
+        generated_so_far=generated_so_far,
+        do_sample=do_sample,
+        temperature=temperature,
+        top_p=top_p,
+        top_k=top_k,
+        repetition_penalty=repetition_penalty,
+    )
+    if not do_sample or temperature <= 0.0:
+        return processed.argmax(dim=-1)
+    probs = torch.softmax(processed, dim=-1)
     return torch.multinomial(probs, num_samples=1).squeeze(-1)
 
 
@@ -362,15 +422,19 @@ def _generate_pure_pytorch_batch(
     do_sample: bool,
     temperature: float,
     top_p: float,
+    top_k: int = 0,
+    repetition_penalty: float = 1.0,
     pad_token_id: int,
     eos_token_id: int | None,
-) -> torch.Tensor:
+    return_scores: bool = False,
+) -> torch.Tensor | tuple[torch.Tensor, list[torch.Tensor]]:
     """Deterministic batched left-padded autoregressive sampler for non-HF nn.Module models."""
     batch_size = input_ids.shape[0]
     device = input_ids.device
     cur_ids = input_ids
     cur_mask = attention_mask
     finished = torch.zeros(batch_size, dtype=torch.bool, device=device)
+    step_scores: list[torch.Tensor] = []
 
     for _ in range(max_new_tokens):
         pos_ids = compute_position_ids(cur_mask)
@@ -382,12 +446,22 @@ def _generate_pure_pytorch_batch(
             use_cache=False,
         )
         next_logits = logits[:, -1, :]
-        next_tokens = _sample_next_token(
+        processed = _process_next_token_logits(
             next_logits,
+            generated_so_far=cur_ids,
             do_sample=do_sample,
             temperature=temperature,
             top_p=top_p,
+            top_k=top_k,
+            repetition_penalty=repetition_penalty,
         )
+        if return_scores:
+            step_scores.append(processed.detach().cpu())
+        if not do_sample or temperature <= 0.0:
+            next_tokens = processed.argmax(dim=-1)
+        else:
+            probs = torch.softmax(processed, dim=-1)
+            next_tokens = torch.multinomial(probs, num_samples=1).squeeze(-1)
         if eos_token_id is not None:
             fill_id = pad_token_id
             next_tokens = torch.where(finished, torch.full_like(next_tokens, fill_id), next_tokens)
@@ -401,6 +475,8 @@ def _generate_pure_pytorch_batch(
         if eos_token_id is not None and bool(finished.all().item()):
             break
 
+    if return_scores:
+        return cur_ids, step_scores
     return cur_ids
 
 
@@ -456,14 +532,16 @@ def _generate_batched_completions(
                             "do_sample": do_sample,
                             "pad_token_id": pad_token_id,
                             "use_cache": True,
-                            "repetition_penalty": 1.0,
+                            "repetition_penalty": config.repetition_penalty,
                         }
                         if eos_token_id is not None:
                             gen_kwargs["eos_token_id"] = eos_token_id
                         if do_sample:
                             gen_kwargs["temperature"] = max(config.temperature, 1e-5)
                             gen_kwargs["top_p"] = config.top_p
-                            gen_kwargs["top_k"] = 0
+                            gen_kwargs["top_k"] = config.top_k
+                            gen_kwargs["typical_p"] = 1.0
+                            gen_kwargs["min_p"] = None
                         gen_ids = model.generate(**gen_kwargs)
                     else:
                         gen_ids = _generate_pure_pytorch_batch(
@@ -474,6 +552,8 @@ def _generate_batched_completions(
                             do_sample=do_sample,
                             temperature=config.temperature,
                             top_p=config.top_p,
+                            top_k=config.top_k,
+                            repetition_penalty=config.repetition_penalty,
                             pad_token_id=pad_token_id,
                             eos_token_id=eos_token_id,
                         )

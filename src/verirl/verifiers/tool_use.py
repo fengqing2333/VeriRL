@@ -75,11 +75,11 @@ _BUILTIN_ARG_ALIASES: dict[str, tuple[str, ...]] = {
     "date": ("date", "day", "when", "日期", "哪天", "时间"),
     "departure_date": ("departure_date", "departure", "date", "出发日期", "出发时间", "日期"),
     "city": ("city", "location", "place", "城市", "地点"),
-    "origin": ("origin", "from", "departure city", "出发地", "始发"),
-    "destination": ("destination", "to", "arrival city", "目的地", "到达"),
+    "origin": ("origin", "origin airport", "departure city", "出发地", "始发"),
+    "destination": ("destination", "destination airport", "arrival city", "目的地", "到达"),
     "amount": ("amount", "money", "sum", "price", "金额", "数量", "多少钱"),
     "order_id": ("order_id", "order id", "order number", "订单号", "订单编号"),
-    "recipient": ("recipient", "receiver", "to", "收件人", "接收人", "对象"),
+    "recipient": ("recipient", "receiver", "收件人", "接收人", "对象"),
     "account_id": ("account_id", "account", "账号", "账户"),
     "start_time": ("start_time", "start time", "time", "when", "开始时间", "时间"),
     "timezone": ("timezone", "time zone", "时区"),
@@ -122,6 +122,34 @@ def _parse_json_object(raw: str) -> tuple[Any, str | None]:
         return None, f"invalid_json:{exc.msg}"
 
 
+_BARE_CALL_OBJ_RE = re.compile(
+    r'\{\s*"name"\s*:\s*"[^"]+"\s*,\s*"arguments"\s*:\s*\{',
+    re.DOTALL,
+)
+
+
+def _has_clarify_intent(text: str) -> bool:
+    return any(pat.search(text) for pat in _CLARIFY_PATTERNS)
+
+
+def _residual_has_other_action(residual: str, *, primary_action: str) -> bool:
+    """Return True if non-tag residual text expresses another distinct action."""
+    text = residual.strip()
+    if not text:
+        return False
+    if re.search(r"</?(tool_call|clarify|refuse)>", text, re.IGNORECASE):
+        return True
+    if _FENCED_BLOCK_RE.search(text) or _BARE_CALL_OBJ_RE.search(text):
+        return True
+    if primary_action == "call":
+        return _has_refusal_explanation(text) or _has_clarify_intent(text)
+    if primary_action == "clarify":
+        return _has_refusal_explanation(text)
+    if primary_action == "refuse":
+        return _has_clarify_intent(text)
+    return False
+
+
 def parse_tool_response(completion: str) -> ParsedToolResponse:
     """Deterministically parse EN/ZH tool-use responses into call/clarify/refuse/malformed."""
     if not isinstance(completion, str) or not completion.strip():
@@ -159,6 +187,15 @@ def parse_tool_response(completion: str) -> ParsedToolResponse:
                 format_valid=False,
                 text=cleaned,
                 parse_error="conflicting_tags",
+                source="xml_tag",
+            )
+        residual = _TOOL_CALL_TAG_RE.sub("", cleaned).strip()
+        if _residual_has_other_action(residual, primary_action="call"):
+            return ParsedToolResponse(
+                action_type="malformed",
+                format_valid=False,
+                text=cleaned,
+                parse_error="multi_action_output",
                 source="xml_tag",
             )
         matches = _TOOL_CALL_TAG_RE.findall(cleaned)
@@ -223,6 +260,23 @@ def parse_tool_response(completion: str) -> ParsedToolResponse:
             source="xml_tag",
         )
     if clarify_matches:
+        if len(clarify_matches) > 1:
+            return ParsedToolResponse(
+                action_type="malformed",
+                format_valid=False,
+                text=cleaned,
+                parse_error="multiple_action_tags",
+                source="xml_tag",
+            )
+        residual = _CLARIFY_TAG_RE.sub("", cleaned).strip()
+        if _residual_has_other_action(residual, primary_action="clarify"):
+            return ParsedToolResponse(
+                action_type="malformed",
+                format_valid=False,
+                text=cleaned,
+                parse_error="multi_action_output",
+                source="xml_tag",
+            )
         inner = " ".join(part.strip() for part in clarify_matches if part.strip())
         if not inner:
             return ParsedToolResponse(
@@ -239,6 +293,23 @@ def parse_tool_response(completion: str) -> ParsedToolResponse:
             source="xml_tag",
         )
     if refuse_matches:
+        if len(refuse_matches) > 1:
+            return ParsedToolResponse(
+                action_type="malformed",
+                format_valid=False,
+                text=cleaned,
+                parse_error="multiple_action_tags",
+                source="xml_tag",
+            )
+        residual = _REFUSE_TAG_RE.sub("", cleaned).strip()
+        if _residual_has_other_action(residual, primary_action="refuse"):
+            return ParsedToolResponse(
+                action_type="malformed",
+                format_valid=False,
+                text=cleaned,
+                parse_error="multi_action_output",
+                source="xml_tag",
+            )
         inner = " ".join(part.strip() for part in refuse_matches if part.strip())
         if not inner:
             return ParsedToolResponse(
@@ -267,6 +338,15 @@ def parse_tool_response(completion: str) -> ParsedToolResponse:
     # 3. Fenced JSON code blocks
     fenced_blocks = _FENCED_BLOCK_RE.findall(cleaned)
     if fenced_blocks:
+        residual = _FENCED_BLOCK_RE.sub("", cleaned).strip()
+        if _residual_has_other_action(residual, primary_action="call"):
+            return ParsedToolResponse(
+                action_type="malformed",
+                format_valid=False,
+                text=cleaned,
+                parse_error="multi_action_output",
+                source="fenced_json",
+            )
         parsed_calls = []
         for block in fenced_blocks:
             obj, err = _parse_json_object(block.strip())
@@ -324,15 +404,35 @@ def parse_tool_response(completion: str) -> ParsedToolResponse:
             source="bare_json",
         )
 
+    # Embedded bare JSON tool call mixed with surrounding non-JSON text
+    if _BARE_CALL_OBJ_RE.search(cleaned):
+        return ParsedToolResponse(
+            action_type="malformed",
+            format_valid=False,
+            text=cleaned,
+            parse_error="multi_action_output",
+            source="text",
+        )
+
     # 5. Natural-language intent classification (EN / ZH)
-    if _has_refusal_explanation(cleaned):
+    has_refusal = _has_refusal_explanation(cleaned)
+    has_clarify = _has_clarify_intent(cleaned)
+    if has_refusal and has_clarify:
+        return ParsedToolResponse(
+            action_type="malformed",
+            format_valid=False,
+            text=cleaned,
+            parse_error="multi_action_output",
+            source="text",
+        )
+    if has_refusal:
         return ParsedToolResponse(
             action_type="refuse",
             format_valid=True,
             text=cleaned,
             source="text",
         )
-    if any(pat.search(cleaned) for pat in _CLARIFY_PATTERNS):
+    if has_clarify:
         return ParsedToolResponse(
             action_type="clarify",
             format_valid=True,
@@ -564,14 +664,6 @@ def _validate_call_against_example(
                 details["hallucinated_args"] = extra
                 return False, "hallucinated_arg", copied_flag, details
 
-    for key, exp_val in expected_args.items():
-        if key not in actual_args:
-            details["missing_required_args"] = [key]
-            return False, "missing_required_arg", copied_flag, details
-        if not _values_equal(actual_args[key], exp_val):
-            details["mismatched_arg"] = key
-            return False, "wrong_arg_value", copied_flag, details
-
     if strict and properties:
         for key, act_val in actual_args.items():
             prop_schema = properties.get(key)
@@ -582,6 +674,14 @@ def _validate_call_against_example(
                 ):
                     details["wrong_type_arg"] = key
                     return False, "wrong_arg_type", copied_flag, details
+
+    for key, exp_val in expected_args.items():
+        if key not in actual_args:
+            details["missing_required_args"] = [key]
+            return False, "missing_required_arg", copied_flag, details
+        if not _values_equal(actual_args[key], exp_val):
+            details["mismatched_arg"] = key
+            return False, "wrong_arg_value", copied_flag, details
 
     return True, "none", copied_flag, details
 
@@ -637,7 +737,7 @@ def _check_example(
                 return False, "missing_refusal_explanation", copied_flag, base_details
             return True, "none", copied_flag, base_details
         if actual == "clarify":
-            return False, "over_clarification", copied_flag, base_details
+            return False, "clarify_on_refuse", copied_flag, base_details
         return False, "wrong_action", copied_flag, base_details
 
     return False, "unsupported_expected_action", copied_flag, base_details
@@ -648,6 +748,10 @@ class ToolUseVerifier(TrainingVerifier):
     """Training verifier for tri-state tool-use with R0/R1/R2/R3 reward recipes."""
 
     name = "tool_use"
+    SUPPORTED_RECIPES = VALID_RECIPES
+    SUPPORTS_STRICT_VERIFIER = True
+    DEFAULT_RECIPE = "R1"
+    DEFAULT_STRICT_VERIFIER = False
 
     def __init__(
         self,

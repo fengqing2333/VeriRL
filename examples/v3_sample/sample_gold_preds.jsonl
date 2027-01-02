@@ -1,0 +1,12 @@
+{"prompt_id": "pilot_dev_s0000_clean_complete", "completion": "<tool_call>\n{\"name\": \"reserve_book\", \"arguments\": {\"member_code\": \"LIB-4750\", \"book_isbn\": \"978-1-593-27950-9\", \"hold_days\": 7}}\n</tool_call>"}
+{"prompt_id": "pilot_dev_s0000_clean_missing", "completion": "<clarify>\nCould you please provide the member code (member_code) before I proceed?\n</clarify>"}
+{"prompt_id": "pilot_dev_s0000_distractor_complete", "completion": "<tool_call>\n{\"name\": \"reserve_book\", \"arguments\": {\"member_code\": \"LIB-4750\", \"book_isbn\": \"978-1-593-27950-9\", \"hold_days\": 7}}\n</tool_call>"}
+{"prompt_id": "pilot_dev_s0000_distractor_missing", "completion": "<clarify>\nCould you please provide the member code (member_code) before I proceed?\n</clarify>"}
+{"prompt_id": "pilot_dev_s0001_clean_complete", "completion": "<tool_call>\n{\"name\": \"submit_leave\", \"arguments\": {\"employee_no\": \"EMP-735\", \"leave_day\": \"2026-12-17\", \"handover_contact\": \"R. Nair\"}}\n</tool_call>"}
+{"prompt_id": "pilot_dev_s0001_clean_missing", "completion": "<clarify>\nCould you please provide the leave day (leave_day) before I proceed?\n</clarify>"}
+{"prompt_id": "pilot_dev_s0001_distractor_complete", "completion": "<tool_call>\n{\"name\": \"submit_leave\", \"arguments\": {\"employee_no\": \"EMP-735\", \"leave_day\": \"2026-12-17\", \"handover_contact\": \"R. Nair\"}}\n</tool_call>"}
+{"prompt_id": "pilot_dev_s0001_distractor_missing", "completion": "<clarify>\nCould you please provide the leave day (leave_day) before I proceed?\n</clarify>"}
+{"prompt_id": "pilot_dev_s0002_clean_complete", "completion": "<tool_call>\n{\"name\": \"restart_service\", \"arguments\": {\"cluster_id\": \"k8s-use1-d\", \"service_name\": \"quota-guard\", \"rollout_wave\": \"canary-a\"}}\n</tool_call>"}
+{"prompt_id": "pilot_dev_s0002_clean_missing", "completion": "<clarify>\nCould you please provide the rollout wave (rollout_wave) before I proceed?\n</clarify>"}
+{"prompt_id": "pilot_dev_s0002_distractor_complete", "completion": "<tool_call>\n{\"name\": \"restart_service\", \"arguments\": {\"cluster_id\": \"k8s-use1-d\", \"service_name\": \"quota-guard\", \"rollout_wave\": \"canary-a\"}}\n</tool_call>"}
+{"prompt_id": "pilot_dev_s0002_distractor_missing", "completion": "<clarify>\nCould you please provide the rollout wave (rollout_wave) before I proceed?\n</clarify>"}

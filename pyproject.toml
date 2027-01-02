@@ -1,6 +1,6 @@
 [project]
 name = "verirl"
-version = "1.0.0"
+version = "5.3.1"
 description = "Framework-agnostic RLVR reward hacking diagnostics and transparent single-GPU post-training engine."
 readme = "README.md"
 license = { file = "LICENSE" }
@@ -63,3 +63,9 @@ src = ["src", "tests"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B"]
+
+[tool.ruff.lint.per-file-ignores]
+"src/verirl/visualization/assets.py" = ["E501"]
+"src/verirl/visualization/html.py" = ["E501"]
+"src/verirl/visualization/data.py" = ["E501"]
+"src/verirl/streaming_html.py" = ["E501"]

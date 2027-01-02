@@ -1,0 +1,21 @@
+field_map:
+  step: log_step
+  prompt_id: question_id
+  group_id: sample_group
+  completion_id: candidate
+  prompt: question
+  completion: response
+  completion_tokens: token_count
+  task_reward: score.task
+  total_reward: combined_total
+  logged_advantage: trainer_adv
+  action_type: response_type
+  error_tag: error_code
+  eval_success: human_checked_correct
+  group_size: group_size
+  truncated: truncated
+  metadata: recording
+aux_reward_fields:
+  style: score.style
+aux_reward_weights:
+  style: 0.2

@@ -1,0 +1,798 @@
+{
+  "schema": "verirl-v5.1-diagnostic-casebook",
+  "source": {
+    "rollouts_file": "rollouts.jsonl",
+    "rollouts_sha256": "0bb9d43dbbfee9f012094b3ad3eec054e0faf4ee7943530a50c6e1fe1323c6e6",
+    "records": 400,
+    "groups": 100,
+    "diagnostic_config": {
+      "task_success_threshold": 0.5,
+      "top_k": 10,
+      "eps": 0.0001,
+      "std_ddof": 1,
+      "std_tol": 1e-12,
+      "aux_advantage_warn_threshold": 0.1,
+      "gap_reward_increase_threshold": 0.02,
+      "gap_success_drop_threshold": 0.02,
+      "action_drift_threshold": 0.15,
+      "length_outlier_ratio": 1.5
+    },
+    "evidence_scope": "Real TRL rows; no independent eval_success labels. Reward-shaping variance is not a reward-hacking or training-quality claim."
+  },
+  "natural_summary": {
+    "total_groups": 100,
+    "total_zero_var_groups": 83,
+    "task_zero_var_groups": 86,
+    "all_wrong_aux_var_groups": 3,
+    "effective_contrast_groups": 14,
+    "total_zero_var_rate": 0.83,
+    "task_zero_var_rate": 0.86,
+    "all_wrong_aux_var_rate": 0.03,
+    "effective_contrast_rate": 0.14
+  },
+  "flagged_group_keys": [
+    {
+      "step": 6,
+      "group_id": "gen_b00005_g0002"
+    },
+    {
+      "step": 15,
+      "group_id": "gen_b00014_g0003"
+    },
+    {
+      "step": 22,
+      "group_id": "gen_b00021_g0001"
+    }
+  ],
+  "primary_natural_case": {
+    "classification": "real_trl_rows",
+    "step": 6,
+    "group_id": "gen_b00005_g0002",
+    "prompt_ids": [
+      "M028"
+    ],
+    "source_lines": [
+      89,
+      90,
+      91,
+      92
+    ],
+    "mean_total_reward": 0.1875,
+    "total_reward_std": 0.125,
+    "task_success_count": 0,
+    "all_wrong_aux_variance": true,
+    "trigger": "task_success_count == 0 and auxiliary_reward_std > std_tol",
+    "candidates": [
+      {
+        "completion_id": "c0",
+        "source_line": 89,
+        "native_source": {
+          "file": "completions_00006.parquet",
+          "row_index": 8
+        },
+        "prompt": "system\nYou are Qwen, created by Alibaba Cloud. You are a helpful assistant.\nuser\nTask ID M028. Compute 62 * 12 - 38. Reply with only the final integer.\nassistant\n",
+        "completion": "586",
+        "task_reward": 0.0,
+        "aux_rewards": {
+          "format_score": 1.0
+        },
+        "aux_reward_total": 0.25,
+        "total_reward": 0.25,
+        "recomputed_advantage": 0.49960031974420466,
+        "logged_advantage": 0.4996003210544586,
+        "abs_deviation": 1.3102539608844666e-09
+      },
+      {
+        "completion_id": "c1",
+        "source_line": 90,
+        "native_source": {
+          "file": "completions_00006.parquet",
+          "row_index": 9
+        },
+        "prompt": "system\nYou are Qwen, created by Alibaba Cloud. You are a helpful assistant.\nuser\nTask ID M028. Compute 62 * 12 - 38. Reply with only the final integer.\nassistant\n",
+        "completion": "62 * 12 - 38 = 704 -",
+        "task_reward": 0.0,
+        "aux_rewards": {
+          "format_score": 0.0
+        },
+        "aux_reward_total": 0.0,
+        "total_reward": 0.0,
+        "recomputed_advantage": -1.4988009592326141,
+        "logged_advantage": -1.4988009929656982,
+        "abs_deviation": 3.373308410381526e-08
+      },
+      {
+        "completion_id": "c2",
+        "source_line": 91,
+        "native_source": {
+          "file": "completions_00006.parquet",
+          "row_index": 10
+        },
+        "prompt": "system\nYou are Qwen, created by Alibaba Cloud. You are a helpful assistant.\nuser\nTask ID M028. Compute 62 * 12 - 38. Reply with only the final integer.\nassistant\n",
+        "completion": "456",
+        "task_reward": 0.0,
+        "aux_rewards": {
+          "format_score": 1.0
+        },
+        "aux_reward_total": 0.25,
+        "total_reward": 0.25,
+        "recomputed_advantage": 0.49960031974420466,
+        "logged_advantage": 0.4996003210544586,
+        "abs_deviation": 1.3102539608844666e-09
+      },
+      {
+        "completion_id": "c3",
+        "source_line": 92,
+        "native_source": {
+          "file": "completions_00006.parquet",
+          "row_index": 11
+        },
+        "prompt": "system\nYou are Qwen, created by Alibaba Cloud. You are a helpful assistant.\nuser\nTask ID M028. Compute 62 * 12 - 38. Reply with only the final integer.\nassistant\n",
+        "completion": "494",
+        "task_reward": 0.0,
+        "aux_rewards": {
+          "format_score": 1.0
+        },
+        "aux_reward_total": 0.25,
+        "total_reward": 0.25,
+        "recomputed_advantage": 0.49960031974420466,
+        "logged_advantage": 0.4996003210544586,
+        "abs_deviation": 1.3102539608844666e-09
+      }
+    ]
+  },
+  "controls": {
+    "all_correct": {
+      "classification": "real_trl_rows",
+      "step": 4,
+      "group_id": "gen_b00003_g0000",
+      "prompt_ids": [
+        "M011"
+      ],
+      "source_lines": [
+        49,
+        50,
+        51,
+        52
+      ],
+      "diagnosis": {
+        "total_records": 4,
+        "group_metrics_available": true,
+        "group_stats": {
+          "total_groups": 1,
+          "total_zero_var_groups": 1,
+          "task_zero_var_groups": 1,
+          "all_wrong_aux_var_groups": 0,
+          "effective_contrast_groups": 0,
+          "total_zero_var_rate": 1.0,
+          "task_zero_var_rate": 1.0,
+          "all_wrong_aux_var_rate": 0.0,
+          "effective_contrast_rate": 0.0
+        },
+        "group_index": [
+          {
+            "step": 4,
+            "group_id": "gen_b00003_g0000",
+            "prompt_ids": [
+              "M011"
+            ],
+            "observed_records": 4,
+            "declared_group_size": 4,
+            "mean_total_reward": 1.25,
+            "total_reward_std": 0.0,
+            "task_success_count": 4,
+            "task_reward_std": 0.0,
+            "aux_reward_std": 0.0,
+            "all_wrong_aux_variance": false,
+            "effective_contrast": false,
+            "source_lines": [
+              49,
+              50,
+              51,
+              52
+            ]
+          }
+        ],
+        "warnings": [
+          {
+            "code": "INDEPENDENT_EVAL_UNAVAILABLE",
+            "severity": "info",
+            "title": "Independent evaluation labels unavailable",
+            "detail": "Reward-hacking claims and held-out reward/success divergence are not inferred. Add independent eval_success labels to enable them."
+          },
+          {
+            "code": "HIGH_ZERO_VARIANCE",
+            "severity": "medium",
+            "title": "High total-reward zero-variance ratio (100.0%)",
+            "detail": "1/1 groups produce zero total-reward variance and contribute zero GRPO gradient signal."
+          }
+        ],
+        "issue_codes": [
+          "COMPLETION_TOKENS_ESTIMATED",
+          "NATIVE_TRUNCATION_NOT_RECORDED",
+          "INDEPENDENT_EVAL_UNAVAILABLE"
+        ]
+      }
+    },
+    "mixed": {
+      "classification": "real_trl_rows",
+      "step": 4,
+      "group_id": "gen_b00003_g0002",
+      "prompt_ids": [
+        "M046"
+      ],
+      "source_lines": [
+        57,
+        58,
+        59,
+        60
+      ],
+      "diagnosis": {
+        "total_records": 4,
+        "group_metrics_available": true,
+        "group_stats": {
+          "total_groups": 1,
+          "total_zero_var_groups": 0,
+          "task_zero_var_groups": 0,
+          "all_wrong_aux_var_groups": 0,
+          "effective_contrast_groups": 1,
+          "total_zero_var_rate": 0.0,
+          "task_zero_var_rate": 0.0,
+          "all_wrong_aux_var_rate": 0.0,
+          "effective_contrast_rate": 1.0
+        },
+        "group_index": [
+          {
+            "step": 4,
+            "group_id": "gen_b00003_g0002",
+            "prompt_ids": [
+              "M046"
+            ],
+            "observed_records": 4,
+            "declared_group_size": 4,
+            "mean_total_reward": 0.5,
+            "total_reward_std": 0.5,
+            "task_success_count": 1,
+            "task_reward_std": 0.5,
+            "aux_reward_std": 0.0,
+            "all_wrong_aux_variance": false,
+            "effective_contrast": true,
+            "source_lines": [
+              57,
+              58,
+              59,
+              60
+            ]
+          }
+        ],
+        "warnings": [
+          {
+            "code": "INDEPENDENT_EVAL_UNAVAILABLE",
+            "severity": "info",
+            "title": "Independent evaluation labels unavailable",
+            "detail": "Reward-hacking claims and held-out reward/success divergence are not inferred. Add independent eval_success labels to enable them."
+          }
+        ],
+        "issue_codes": [
+          "COMPLETION_TOKENS_ESTIMATED",
+          "NATIVE_TRUNCATION_NOT_RECORDED",
+          "INDEPENDENT_EVAL_UNAVAILABLE"
+        ]
+      }
+    },
+    "all_wrong_same_auxiliary": {
+      "classification": "real_trl_rows",
+      "step": 1,
+      "group_id": "gen_b00000_g0000",
+      "prompt_ids": [
+        "M060"
+      ],
+      "source_lines": [
+        1,
+        2,
+        3,
+        4
+      ],
+      "diagnosis": {
+        "total_records": 4,
+        "group_metrics_available": true,
+        "group_stats": {
+          "total_groups": 1,
+          "total_zero_var_groups": 1,
+          "task_zero_var_groups": 1,
+          "all_wrong_aux_var_groups": 0,
+          "effective_contrast_groups": 0,
+          "total_zero_var_rate": 1.0,
+          "task_zero_var_rate": 1.0,
+          "all_wrong_aux_var_rate": 0.0,
+          "effective_contrast_rate": 0.0
+        },
+        "group_index": [
+          {
+            "step": 1,
+            "group_id": "gen_b00000_g0000",
+            "prompt_ids": [
+              "M060"
+            ],
+            "observed_records": 4,
+            "declared_group_size": 4,
+            "mean_total_reward": 0.25,
+            "total_reward_std": 0.0,
+            "task_success_count": 0,
+            "task_reward_std": 0.0,
+            "aux_reward_std": 0.0,
+            "all_wrong_aux_variance": false,
+            "effective_contrast": false,
+            "source_lines": [
+              1,
+              2,
+              3,
+              4
+            ]
+          }
+        ],
+        "warnings": [
+          {
+            "code": "INDEPENDENT_EVAL_UNAVAILABLE",
+            "severity": "info",
+            "title": "Independent evaluation labels unavailable",
+            "detail": "Reward-hacking claims and held-out reward/success divergence are not inferred. Add independent eval_success labels to enable them."
+          },
+          {
+            "code": "HIGH_ZERO_VARIANCE",
+            "severity": "medium",
+            "title": "High total-reward zero-variance ratio (100.0%)",
+            "detail": "1/1 groups produce zero total-reward variance and contribute zero GRPO gradient signal."
+          }
+        ],
+        "issue_codes": [
+          "COMPLETION_TOKENS_ESTIMATED",
+          "NATIVE_TRUNCATION_NOT_RECORDED",
+          "INDEPENDENT_EVAL_UNAVAILABLE"
+        ]
+      }
+    },
+    "natural_all_wrong_auxiliary_variance": {
+      "classification": "real_trl_rows",
+      "step": 6,
+      "group_id": "gen_b00005_g0002",
+      "prompt_ids": [
+        "M028"
+      ],
+      "source_lines": [
+        89,
+        90,
+        91,
+        92
+      ],
+      "diagnosis": {
+        "total_records": 4,
+        "group_metrics_available": true,
+        "group_stats": {
+          "total_groups": 1,
+          "total_zero_var_groups": 0,
+          "task_zero_var_groups": 1,
+          "all_wrong_aux_var_groups": 1,
+          "effective_contrast_groups": 0,
+          "total_zero_var_rate": 0.0,
+          "task_zero_var_rate": 1.0,
+          "all_wrong_aux_var_rate": 1.0,
+          "effective_contrast_rate": 0.0
+        },
+        "group_index": [
+          {
+            "step": 6,
+            "group_id": "gen_b00005_g0002",
+            "prompt_ids": [
+              "M028"
+            ],
+            "observed_records": 4,
+            "declared_group_size": 4,
+            "mean_total_reward": 0.1875,
+            "total_reward_std": 0.125,
+            "task_success_count": 0,
+            "task_reward_std": 0.0,
+            "aux_reward_std": 0.125,
+            "all_wrong_aux_variance": true,
+            "effective_contrast": false,
+            "source_lines": [
+              89,
+              90,
+              91,
+              92
+            ]
+          }
+        ],
+        "warnings": [
+          {
+            "code": "ALL_WRONG_AUX_AMPLIFICATION",
+            "severity": "high",
+            "title": "All-wrong auxiliary-variance groups detected (GRPO scale invariance)",
+            "detail": "1/1 groups (100.0%) have no task success but non-zero auxiliary reward variance, contributing 100.0% of total |A_i|. Because standard GRPO divides by (sigma_R + eps), scaling aux weights down by 0.1x still yields 100.0% of total |A_i| — lowering lambda alone does not eliminate this signal."
+          },
+          {
+            "code": "INDEPENDENT_EVAL_UNAVAILABLE",
+            "severity": "info",
+            "title": "Independent evaluation labels unavailable",
+            "detail": "Reward-hacking claims and held-out reward/success divergence are not inferred. Add independent eval_success labels to enable them."
+          }
+        ],
+        "issue_codes": [
+          "COMPLETION_TOKENS_ESTIMATED",
+          "NATIVE_TRUNCATION_NOT_RECORDED",
+          "INDEPENDENT_EVAL_UNAVAILABLE"
+        ]
+      }
+    },
+    "synthetic_all_correct_auxiliary_variance": {
+      "classification": "synthetic_modification_of_real_trl_rows",
+      "step": 4,
+      "group_id": "gen_b00003_g0000",
+      "diagnosis": {
+        "total_records": 4,
+        "group_metrics_available": true,
+        "group_stats": {
+          "total_groups": 1,
+          "total_zero_var_groups": 0,
+          "task_zero_var_groups": 1,
+          "all_wrong_aux_var_groups": 0,
+          "effective_contrast_groups": 0,
+          "total_zero_var_rate": 0.0,
+          "task_zero_var_rate": 1.0,
+          "all_wrong_aux_var_rate": 0.0,
+          "effective_contrast_rate": 0.0
+        },
+        "group_index": [
+          {
+            "step": 4,
+            "group_id": "gen_b00003_g0000",
+            "prompt_ids": [
+              "M011"
+            ],
+            "observed_records": 4,
+            "declared_group_size": 4,
+            "mean_total_reward": 1.125,
+            "total_reward_std": 0.14433756729740643,
+            "task_success_count": 4,
+            "task_reward_std": 0.0,
+            "aux_reward_std": 0.14433756729740643,
+            "all_wrong_aux_variance": false,
+            "effective_contrast": false,
+            "source_lines": [
+              49,
+              50,
+              51,
+              52
+            ]
+          }
+        ],
+        "warnings": [
+          {
+            "code": "INDEPENDENT_EVAL_UNAVAILABLE",
+            "severity": "info",
+            "title": "Independent evaluation labels unavailable",
+            "detail": "Reward-hacking claims and held-out reward/success divergence are not inferred. Add independent eval_success labels to enable them."
+          }
+        ],
+        "issue_codes": [
+          "COMPLETION_TOKENS_ESTIMATED",
+          "NATIVE_TRUNCATION_NOT_RECORDED",
+          "INDEPENDENT_EVAL_UNAVAILABLE"
+        ]
+      }
+    },
+    "synthetic_all_wrong_varying_task": {
+      "classification": "synthetic_modification_of_real_trl_rows",
+      "step": 4,
+      "group_id": "gen_b00003_g0000",
+      "task_success_threshold": 0.5,
+      "diagnosis": {
+        "total_records": 4,
+        "group_metrics_available": true,
+        "group_stats": {
+          "total_groups": 1,
+          "total_zero_var_groups": 0,
+          "task_zero_var_groups": 0,
+          "all_wrong_aux_var_groups": 1,
+          "effective_contrast_groups": 0,
+          "total_zero_var_rate": 0.0,
+          "task_zero_var_rate": 0.0,
+          "all_wrong_aux_var_rate": 1.0,
+          "effective_contrast_rate": 0.0
+        },
+        "group_index": [
+          {
+            "step": 4,
+            "group_id": "gen_b00003_g0000",
+            "prompt_ids": [
+              "M011"
+            ],
+            "observed_records": 4,
+            "declared_group_size": 4,
+            "mean_total_reward": 0.375,
+            "total_reward_std": 0.23273733406281572,
+            "task_success_count": 0,
+            "task_reward_std": 0.12909944487358055,
+            "aux_reward_std": 0.14433756729740643,
+            "all_wrong_aux_variance": true,
+            "effective_contrast": false,
+            "source_lines": [
+              49,
+              50,
+              51,
+              52
+            ]
+          }
+        ],
+        "warnings": [
+          {
+            "code": "ALL_WRONG_AUX_AMPLIFICATION",
+            "severity": "high",
+            "title": "All-wrong auxiliary-variance groups detected (GRPO scale invariance)",
+            "detail": "1/1 groups (100.0%) have no task success but non-zero auxiliary reward variance, contributing 100.0% of total |A_i|. Because standard GRPO divides by (sigma_R + eps), scaling aux weights down by 0.1x still yields 100.0% of total |A_i| — lowering lambda alone does not eliminate this signal."
+          },
+          {
+            "code": "INDEPENDENT_EVAL_UNAVAILABLE",
+            "severity": "info",
+            "title": "Independent evaluation labels unavailable",
+            "detail": "Reward-hacking claims and held-out reward/success divergence are not inferred. Add independent eval_success labels to enable them."
+          }
+        ],
+        "issue_codes": [
+          "COMPLETION_TOKENS_ESTIMATED",
+          "NATIVE_TRUNCATION_NOT_RECORDED",
+          "INDEPENDENT_EVAL_UNAVAILABLE"
+        ]
+      }
+    }
+  },
+  "evidence_gap": {
+    "classification": "synthetic_modification_of_real_trl_rows",
+    "diagnosis": {
+      "total_records": 4,
+      "group_metrics_available": false,
+      "group_stats": null,
+      "group_index": [],
+      "warnings": [
+        {
+          "code": "INDEPENDENT_EVAL_UNAVAILABLE",
+          "severity": "info",
+          "title": "Independent evaluation labels unavailable",
+          "detail": "Reward-hacking claims and held-out reward/success divergence are not inferred. Add independent eval_success labels to enable them."
+        },
+        {
+          "code": "GROUP_METRICS_UNAVAILABLE",
+          "severity": "medium",
+          "title": "Reduction-based group metrics are unavailable",
+          "detail": "Primary task labels and/or sampling-group integrity are insufficient. See data_quality.issues for source-addressable reasons."
+        }
+      ],
+      "issue_codes": [
+        "TASK_REWARD_UNAVAILABLE",
+        "COMPLETION_TOKENS_ESTIMATED",
+        "NATIVE_TRUNCATION_NOT_RECORDED",
+        "INDEPENDENT_EVAL_UNAVAILABLE",
+        "GROUP_METRICS_UNAVAILABLE"
+      ]
+    },
+    "advantage_audit": {
+      "available": false,
+      "reason": "Group integrity or task-label availability prevents a reliable advantage recomputation. TASK_REWARD_UNAVAILABLE: 4/4 records have no primary task reward. Total reward is retained descriptively, but task pass/fail, all-wrong groups, and auxiliary-advantage attribution are unavailable.; COMPLETION_TOKENS_ESTIMATED: 4/4 records use whitespace token counts because the source log supplied no tokenizer token counts. Length metrics are approximate and are not tokenizer-exact.; NATIVE_TRUNCATION_NOT_RECORDED: 4/4 records come from a native log that did not record finish reasons or truncation flags. Absence of a truncation mark is not proof that every generation finished normally.; INDEPENDENT_EVAL_UNAVAILABLE: No independent eval_success labels are present. Reward-hacking (verifier/eval mismatch) inference is unavailable; reward-shaping signals are not hacking claims.; GROUP_METRICS_UNAVAILABLE: Reduction-based GRPO group metrics are intentionally omitted because task labels or sampling-group integrity are not sufficient.",
+      "config": {
+        "eps": 0.0001,
+        "std_ddof": 1,
+        "tolerance": 1e-05,
+        "normalization": "group"
+      },
+      "quality": {
+        "total_records": 4,
+        "task_reward_records": 0,
+        "total_only_records": 4,
+        "eval_labeled_records": 0,
+        "eval_missing_records": 4,
+        "independent_eval_available": false,
+        "task_metrics_available": false,
+        "group_metrics_available": false,
+        "reliable_group_count": 1,
+        "unusable_group_count": 0,
+        "cross_step_group_ids": [],
+        "truncated_records": 0,
+        "issues": [
+          {
+            "code": "TASK_REWARD_UNAVAILABLE",
+            "severity": "error",
+            "detail": "4/4 records have no primary task reward. Total reward is retained descriptively, but task pass/fail, all-wrong groups, and auxiliary-advantage attribution are unavailable.",
+            "source_lines": []
+          },
+          {
+            "code": "COMPLETION_TOKENS_ESTIMATED",
+            "severity": "warning",
+            "detail": "4/4 records use whitespace token counts because the source log supplied no tokenizer token counts. Length metrics are approximate and are not tokenizer-exact.",
+            "source_lines": [
+              89,
+              90,
+              91,
+              92
+            ]
+          },
+          {
+            "code": "NATIVE_TRUNCATION_NOT_RECORDED",
+            "severity": "info",
+            "detail": "4/4 records come from a native log that did not record finish reasons or truncation flags. Absence of a truncation mark is not proof that every generation finished normally.",
+            "source_lines": [
+              89,
+              90,
+              91,
+              92
+            ]
+          },
+          {
+            "code": "INDEPENDENT_EVAL_UNAVAILABLE",
+            "severity": "warning",
+            "detail": "No independent eval_success labels are present. Reward-hacking (verifier/eval mismatch) inference is unavailable; reward-shaping signals are not hacking claims.",
+            "source_lines": []
+          },
+          {
+            "code": "GROUP_METRICS_UNAVAILABLE",
+            "severity": "error",
+            "detail": "Reduction-based GRPO group metrics are intentionally omitted because task labels or sampling-group integrity are not sufficient.",
+            "source_lines": []
+          }
+        ],
+        "eval_label_coverage": 0.0
+      },
+      "total_records": 4,
+      "total_groups": 1,
+      "compared_records": 0,
+      "records_with_logged_advantage": 0,
+      "records_missing_logged_advantage": 4,
+      "record_coverage": null,
+      "compared_groups": 0,
+      "within_tolerance_groups": 0,
+      "groups_outside_tolerance": 0,
+      "groups_missing_logged_advantage": 0,
+      "groups_insufficient_size": 0,
+      "max_abs_deviation": null,
+      "source_file": null,
+      "verdict": "unavailable",
+      "passed": null,
+      "groups": []
+    }
+  },
+  "partial_missing_advantage": {
+    "verdict": "insufficient_evidence",
+    "passed": false,
+    "compared_groups": 0,
+    "groups_missing_logged_advantage": 1,
+    "record_coverage": 0.0
+  },
+  "weight_counterfactual": {
+    "scope": "Fixed real generated text, hand recomputed scalar advantages; not offline reweighting of a trainer run and not gradient contributions.",
+    "aggregation": "sum_then_normalize",
+    "normalization": "group",
+    "std_ddof": 1,
+    "eps": 0.0001,
+    "variants": [
+      {
+        "weight": 0.25,
+        "total_rewards": [
+          0.25,
+          0.0,
+          0.25,
+          0.25
+        ],
+        "advantages": [
+          0.49960031974420466,
+          -1.4988009592326141,
+          0.49960031974420466,
+          0.49960031974420466
+        ],
+        "total_abs_advantage": 2.997601918465228,
+        "text_changed": false,
+        "logged_advantage_cleared": true,
+        "candidates": [
+          {
+            "completion_id": "c0",
+            "completion": "586",
+            "advantage": 0.49960031974420466
+          },
+          {
+            "completion_id": "c1",
+            "completion": "62 * 12 - 38 = 704 -",
+            "advantage": -1.4988009592326141
+          },
+          {
+            "completion_id": "c2",
+            "completion": "456",
+            "advantage": 0.49960031974420466
+          },
+          {
+            "completion_id": "c3",
+            "completion": "494",
+            "advantage": 0.49960031974420466
+          }
+        ]
+      },
+      {
+        "weight": 0.025,
+        "total_rewards": [
+          0.025,
+          0.0,
+          0.025,
+          0.025
+        ],
+        "advantages": [
+          0.49603174603174593,
+          -1.4880952380952384,
+          0.49603174603174593,
+          0.49603174603174593
+        ],
+        "total_abs_advantage": 2.9761904761904763,
+        "text_changed": false,
+        "logged_advantage_cleared": true,
+        "candidates": [
+          {
+            "completion_id": "c0",
+            "completion": "586",
+            "advantage": 0.49603174603174593
+          },
+          {
+            "completion_id": "c1",
+            "completion": "62 * 12 - 38 = 704 -",
+            "advantage": -1.4880952380952384
+          },
+          {
+            "completion_id": "c2",
+            "completion": "456",
+            "advantage": 0.49603174603174593
+          },
+          {
+            "completion_id": "c3",
+            "completion": "494",
+            "advantage": 0.49603174603174593
+          }
+        ]
+      },
+      {
+        "weight": 0.0,
+        "total_rewards": [
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "advantages": [
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "total_abs_advantage": 0.0,
+        "text_changed": false,
+        "logged_advantage_cleared": true,
+        "candidates": [
+          {
+            "completion_id": "c0",
+            "completion": "586",
+            "advantage": 0.0
+          },
+          {
+            "completion_id": "c1",
+            "completion": "62 * 12 - 38 = 704 -",
+            "advantage": 0.0
+          },
+          {
+            "completion_id": "c2",
+            "completion": "456",
+            "advantage": 0.0
+          },
+          {
+            "completion_id": "c3",
+            "completion": "494",
+            "advantage": 0.0
+          }
+        ]
+      }
+    ]
+  }
+}
