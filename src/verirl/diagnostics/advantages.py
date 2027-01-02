@@ -28,8 +28,7 @@ def validate_normalization(value: str) -> str:
     """Validate the scalar GRPO normalization name."""
     if value not in NORMALIZATION_MODES:
         raise ValueError(
-            "normalization must be one of 'group', 'batch', or 'none', "
-            f"got {value!r}."
+            f"normalization must be one of 'group', 'batch', or 'none', got {value!r}."
         )
     return value
 
@@ -44,7 +43,7 @@ class NormalizedGroupResult:
     advantages: tuple[float, ...]
 
 
-def _verified_batch_id(record: RolloutRecord) -> str:
+def verified_batch_id(record: RolloutRecord) -> str:
     grouping = record.metadata.get("native_grouping")
     if not isinstance(grouping, Mapping):
         raise ValueError(
@@ -68,8 +67,7 @@ def _verified_batch_id(record: RolloutRecord) -> str:
         # the observed generation_batch_index and provenance_verified flag.
         return f"generation_batch_{generation_index}"
     if explicitly_verified or (
-        legacy_verified
-        and grouping.get("basis") in {"contiguous_equal_prompt_rows_within_step"}
+        legacy_verified and grouping.get("basis") in {"contiguous_equal_prompt_rows_within_step"}
     ):
         # One generation batch per logged step puts all rows of that step in
         # one verified batch.
@@ -87,7 +85,7 @@ def verified_batch_ids(
     result: dict[tuple[int, str], str] = {}
     for record in records:
         group_key = (record.step, record.group_id)
-        batch_id = _verified_batch_id(record)
+        batch_id = verified_batch_id(record)
         previous = result.get(group_key)
         if previous is not None and previous != batch_id:
             raise ValueError(

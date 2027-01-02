@@ -16,6 +16,7 @@ from verirl.adapters import (
     convert_trl_jsonl_with_report,
     convert_trl_native_with_report,
 )
+from verirl.adapters.verl_rollout import convert_verl_rollout_jsonl_with_report
 from verirl.compare import compare_runs, write_compare_report
 from verirl.diagnostics import (
     AdvantageAuditConfig,
@@ -38,6 +39,12 @@ from verirl.schema import (
     load_rollouts,
     load_rollouts_with_locations,
 )
+from verirl.streaming import (
+    StreamingConfig,
+    StreamingLimits,
+    stream_rollouts,
+)
+from verirl.streaming_html import export_stream_report
 from verirl.verifiers import (
     VALID_RECIPES,
     build_verifier,
@@ -127,7 +134,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     conv_parser.add_argument(
         "--adapter",
-        choices=["trl", "trl-native", "generic"],
+        choices=["trl", "trl-native", "generic", "verl-rollout"],
         required=True,
         help="Adapter format to read from.",
     )
@@ -507,6 +514,41 @@ def build_parser() -> argparse.ArgumentParser:
     visual_parser.add_argument("--max-source-lines-per-issue", type=int, default=80)
     visual_parser.add_argument("--histogram-bins", type=int, default=24)
 
+    stream_parser = subparsers.add_parser(
+        "stream",
+        help="Bounded-memory diagnostics for explicitly ordered JSONL shards of one run.",
+    )
+    stream_parser.add_argument(
+        "inputs",
+        nargs="+",
+        help="Explicitly ordered shards of one logical run; never auto-discover other runs.",
+    )
+    stream_parser.add_argument("--out", required=True, help="Output offline HTML report path.")
+    stream_parser.add_argument("--json", dest="json_out", default=None)
+    stream_parser.add_argument(
+        "--normalization", choices=["group", "batch", "none"], default="group"
+    )
+    stream_parser.add_argument("--eps", type=float, default=1e-8)
+    stream_parser.add_argument("--std-ddof", type=int, choices=[0, 1], default=0)
+    stream_parser.add_argument("--tolerance", type=float, default=1e-5)
+    stream_parser.add_argument("--task-success-threshold", type=float, default=0.5)
+    stream_parser.add_argument("--std-tol", type=float, default=1e-12)
+    stream_parser.add_argument("--expected-shards", type=int, default=None)
+    stream_parser.add_argument(
+        "--case-label", action="append", default=[], metavar="NAME=GROUP_OR_STEP:GROUP"
+    )
+    stream_parser.add_argument(
+        "--include-samples", action="store_true", help="Embed bounded sanitized excerpts."
+    )
+    stream_parser.add_argument("--title", default="VeriRL Streaming Diagnostics")
+    stream_parser.add_argument("--max-detail-groups", type=int, default=100)
+    stream_parser.add_argument("--max-candidates-per-group", type=int, default=50)
+    stream_parser.add_argument("--max-source-lines-per-group", type=int, default=40)
+    stream_parser.add_argument("--max-group-records-in-memory", type=int, default=4096)
+    stream_parser.add_argument("--max-batch-records", type=int, default=100_000)
+    stream_parser.add_argument("--max-temp-mib", type=int, default=2048)
+    stream_parser.add_argument("--temp-dir", default=None)
+
     return parser
 
 
@@ -598,6 +640,30 @@ def _cmd_convert(args: argparse.Namespace) -> int:
                 provenance_path=args.native_provenance,
                 sidecar_path=args.group_sidecar,
                 allow_partial_native=args.allow_partial_native,
+            )
+        elif args.adapter == "verl-rollout":
+            if args.skip_invalid:
+                raise ValueError(
+                    "--skip-invalid is not supported for verl rollout dumps: dropping "
+                    "rows would invalidate group reconstruction."
+                )
+            if args.mapping is not None or args.aux_reward_weight:
+                raise ValueError(
+                    "verl v0.10.0 rollout dumps provide one score only; mapping and "
+                    "auxiliary reward weights are not supported."
+                )
+            if args.native_provenance is not None or args.group_sidecar is not None:
+                raise ValueError(
+                    "--native-provenance/--group-sidecar are TRL-native options and do not "
+                    "apply to verl rollout dumps."
+                )
+            if args.num_generations is None:
+                raise ValueError("--adapter verl-rollout requires --num-generations.")
+            result = convert_verl_rollout_jsonl_with_report(
+                args.input,
+                args.out,
+                num_generations=args.num_generations,
+                trainer_version=args.trainer_version,
             )
         else:
             if args.native_provenance is not None or args.group_sidecar is not None:
@@ -834,6 +900,82 @@ def _cmd_visualize(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_stream(args: argparse.Namespace) -> int:
+    try:
+        ensure_safe_output_paths(
+            [(f"shard {index + 1}", path) for index, path in enumerate(args.inputs)],
+            {"--out": args.out, "--json": args.json_out},
+        )
+        case_labels: dict[str, str] = {}
+        for name, spec in _named_cli_pairs(args.case_label, "--case-label"):
+            if name in case_labels:
+                raise ValueError(f"Duplicate case label {name!r}.")
+            case_labels[name] = spec
+        config = StreamingConfig(
+            normalization=args.normalization,
+            eps=args.eps,
+            std_ddof=args.std_ddof,
+            tolerance=args.tolerance,
+            task_success_threshold=args.task_success_threshold,
+            std_tol=args.std_tol,
+            config_source="cli:stream",
+        )
+        limits = StreamingLimits(
+            max_detail_groups=args.max_detail_groups,
+            max_candidates_per_group=args.max_candidates_per_group,
+            max_source_lines_per_group=args.max_source_lines_per_group,
+            max_group_records_in_memory=args.max_group_records_in_memory,
+            max_batch_records=args.max_batch_records,
+            max_temp_bytes=args.max_temp_mib * 1024 * 1024,
+        )
+        data = stream_rollouts(
+            args.inputs,
+            config=config,
+            limits=limits,
+            case_labels=case_labels,
+            include_samples=args.include_samples,
+            expected_shards=args.expected_shards,
+            title=args.title,
+            temp_dir=args.temp_dir,
+        )
+        target = export_stream_report(
+            data,
+            args.out,
+            json_path=args.json_out,
+            protected_inputs=[
+                (f"shard {index + 1}", path) for index, path in enumerate(args.inputs)
+            ],
+        )
+    except (
+        OSError,
+        RolloutValidationError,
+        ValueError,
+        TypeError,
+        OverflowError,
+    ) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    audit = data["audit"]
+    print(
+        f"Wrote streaming report {target} "
+        f"({target.stat().st_size} bytes, VeriRL {data['version']})."
+    )
+    print(
+        f"  {data['total_records']} records · {data['total_groups']} groups · "
+        f"{data['num_steps']} steps · audit {audit['verdict']} · "
+        f"{data['groups_displayed']}/{data['total_groups']} groups embedded"
+    )
+    print(
+        "Privacy: "
+        + (
+            "bounded sanitized samples explicitly enabled"
+            if data["privacy"]["include_samples"]
+            else "prompt/response text hidden by default"
+        )
+    )
+    return 0
+
+
 def _cmd_eval(args: argparse.Namespace) -> int:
     try:
         protected_inputs = [("predictions input", args.predictions), ("tasks input", args.tasks)]
@@ -1065,6 +1207,9 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.command == "visualize":
         return _cmd_visualize(args)
+
+    if args.command == "stream":
+        return _cmd_stream(args)
 
     if args.command == "eval":
         return _cmd_eval(args)

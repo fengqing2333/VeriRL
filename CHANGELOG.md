@@ -2,6 +2,52 @@
 
 All notable changes to `VeriRL` will be documented in this file.
 
+## [5.3.0] - 2027-01-02
+
+### Added
+- **Bounded-memory streaming diagnostics**: `verirl stream` and
+  `stream_rollouts(...)` read explicit ordered JSONL shards as one logical run,
+  require nondecreasing `(step, group_id)` and contiguous complete groups, and
+  retain exact global counts/sums plus bounded group/candidate details.
+  Cross-file groups, physical shard/line locations, missing tails, duplicate
+  completion IDs, rank/prompt/size conflicts, corrupt rows, empty shards and
+  shard-manifest gaps fail explicitly.
+- **Disk-backed large groups and verified batch waits**: over-threshold groups
+  spill records to a private temporary pickle and completion IDs to a disk
+  SQLite uniqueness index, then use repeated scans for the same two-pass numeric
+  definition. Temporary disk is bounded and cleaned after success/failure.
+  Batch normalization buffers the entire verified batch or refuses at its
+  declared in-flight limit; non-contiguous batch IDs are rejected.
+- **Independent offline streaming report**: a new single-file HTML/JSON report
+  has summary cards, anomaly/severity filtering, search, pagination, detail
+  views, explicit privacy mode, hashed CSP and zero network requests. It emits
+  exact global counters/sums and explicitly bounded details, with no invented
+  histogram or quantile approximations.
+- **Scale evidence**: fixed-seed synthetic logs at 10k, 100k and 1,000,000 rows
+  (702,325,939 bytes at 1M, SHA-256
+  `8c8c93fc2081532cd20baade077430c1a1409f7a762d2d75194d3120cfd7f132`).
+  The million-row run covered 250,000 groups/62,500 steps in 308.27 s at
+  43.42 MiB peak process working set and 324,385 HTML bytes; no temporary disk
+  spill was needed at group size four. An independent stdlib-only reference
+  recomputed the same global values with zero numeric difference.
+- **Real non-Qwen TRL compatibility**: a local RTX 4070 run with
+  `HuggingFaceTB/SmolLM2-360M-Instruct` (Apache-2.0, cached snapshot
+  `a10cc151...`) produced five steps / 80 rows / 20 complete groups. Conversion
+  verified all five native parquet files, content/schedule provenance, and the
+  row sidecar. Production and independent audits agreed with the trainer at
+  maximum absolute deviation `7.885319397438195e-08`; 56/80 logged advantages
+  were nonzero. This is compatibility evidence, not a model-quality result.
+- **verl boundary evidence**: official `verl==0.10.0` source/metadata was
+  inspected; the PPO rollout dump has input/output/score/step/uid but no
+  native scalar advantage. A clearly labeled `verl-rollout` adapter preserves
+  missing advantages, marks group inference and absent batch evidence, and is
+  tested only with synthetic contract fixtures. No real verl trajectory was
+  available; no trainer-consistent or real-verl claim is made.
+
+See [V5.3 Validation](docs/V5_3_VALIDATION.md),
+[Streaming & Compatibility Guide](docs/V5_3_STREAMING_GUIDE.md), and
+[V5.3 Acceptance](docs/V5_3_ACCEPTANCE.md).
+
 ## [5.2.1] - 2027-01-02
 
 ### Fixed

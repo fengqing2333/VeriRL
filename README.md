@@ -1,12 +1,49 @@
 # VeriRL
 
-**Current release** `v5.2.1` · [V5.2.1 Reliability Acceptance](docs/V5_2_1_ACCEPTANCE.md) · [V5.2 Workbench Guide](docs/V5_2_WORKBENCH_GUIDE.md) · [V5.2 Acceptance](docs/V5_2_ACCEPTANCE.md) · [V5.1.1 Acceptance](docs/V5_1_1_ACCEPTANCE.md) · [V5.1 Guide](docs/V5_1_TRL_GUIDE.md) · [V5.1 Validation](docs/V5_1_VALIDATION.md) · [V5.1 Acceptance](docs/V5_1_ACCEPTANCE.md) · [V5.0 Guide](docs/V5_trl_GUIDE.md) · [V4.5 Guide](docs/V4_5_GUIDE.md) · [V4.5 Acceptance](docs/V4_5_ACCEPTANCE.md) · [v4.0 Research Report](docs/EXPERIMENTS_V4.md) · [v4.3 Pre-Registered Protocol](docs/V4_PROTOCOL.md) · [v4 Proposal (中文)](docs/ROADMAP_V4.md) · [v3.0 Report](docs/EXPERIMENTS_V3.md) · [v3.2 Protocol](docs/V3_PROTOCOL.md) · [v2.1 Report](docs/EXPERIMENTS_V2_1.md) · [v2.0 Report](docs/EXPERIMENTS_V2.md) · [v1.0 Report](docs/EXPERIMENTS.md)
+**Current release** `v5.3.0` · [V5.3 Acceptance](docs/V5_3_ACCEPTANCE.md) · [V5.3 Streaming Guide](docs/V5_3_STREAMING_GUIDE.md) · [V5.3 Validation](docs/V5_3_VALIDATION.md) · [V5.2.1 Reliability Acceptance](docs/V5_2_1_ACCEPTANCE.md) · [V5.2 Workbench Guide](docs/V5_2_WORKBENCH_GUIDE.md) · [V5.2 Acceptance](docs/V5_2_ACCEPTANCE.md) · [V5.1.1 Acceptance](docs/V5_1_1_ACCEPTANCE.md) · [V5.1 Guide](docs/V5_1_TRL_GUIDE.md) · [V5.1 Validation](docs/V5_1_VALIDATION.md) · [V5.1 Acceptance](docs/V5_1_ACCEPTANCE.md) · [V5.0 Guide](docs/V5_trl_GUIDE.md) · [V4.5 Guide](docs/V4_5_GUIDE.md) · [V4.5 Acceptance](docs/V4_5_ACCEPTANCE.md) · [v4.0 Research Report](docs/EXPERIMENTS_V4.md) · [v4.3 Pre-Registered Protocol](docs/V4_PROTOCOL.md) · [v4 Proposal (中文)](docs/ROADMAP_V4.md) · [v3.0 Report](docs/EXPERIMENTS_V3.md) · [v3.2 Protocol](docs/V3_PROTOCOL.md) · [v2.1 Report](docs/EXPERIMENTS_V2_1.md) · [v2.0 Report](docs/EXPERIMENTS_V2.md) · [v1.0 Report](docs/EXPERIMENTS.md)
 
 **Framework-agnostic RLVR Reward Hacking Diagnostics, Pluggable Verifier/Evaluator Auditing, and Transparent Single-GPU PyTorch Post-Training.**
 
 **VeriRL** is a lightweight, white-box toolkit for **Reinforcement Learning with Verifiable Rewards (RLVR)** — designed to run diagnostics and verifier audits on **pure CPU** (zero GPU/PyTorch required) and full **SFT / Online DPO / GRPO / Dr.GRPO / Correctness-Aware GRPO** post-training on a single consumer **12 GB GPU (RTX 4070)**.
 
-## What's New in V5.2.1
+## What's New in V5.3.0
+
+- **Scale without loading the whole run**: `verirl stream` is a bounded-memory,
+  fail-closed alternative for standard JSONL training logs. It validates
+  canonical order/complete groups across explicit shards, recomputes scalar
+  advantages for group/batch/none modes, spools only oversized groups to
+  bounded temporary disk, and exports a self-contained offline HTML/JSON with
+  search, anomaly filters, pagination and exact group/candidate evidence.
+- **Real measured scale, not extrapolation**: one million synthetic rows
+  (702.3 MB, 250,000 groups) completed in **308.27 s** with **43.42 MiB** peak
+  process working set and a **324 KB** HTML report. The 100k path was 43.54 MiB
+  versus **1,138.56 MiB** for the full V5.2 backend; both reported identical
+  aggregates within `7.9e-9`. A stdlib-only independent chunk reference matched
+  the million-row result exactly. See the
+  [validation contract](docs/V5_3_VALIDATION.md) and
+  [acceptance report](docs/V5_3_ACCEPTANCE.md).
+- **Real non-Qwen framework evidence**: a real single-GPU TRL run with
+  **SmolLM2-360M-Instruct** (Apache-2.0) produced 80 rows / 20 complete groups;
+  provenance verified all native parquet hashes and content, and production,
+  streaming and independent recomputation matched trainer advantages at
+  `7.89e-8` maximum deviation. This tests framework compatibility, not model
+  quality.
+- **Explicit verl boundary**: official `verl==0.10.0` source shows its rollout
+  dump has no native scalar advantage. The new contract adapter never fills a
+  missing advantage, marks UID grouping and unverified batch boundaries, and
+  is labeled synthetic-contract-tested only. No real verl trajectory was
+  available, so no real-verl claim is made.
+
+Distributable streaming reports generated with the isolated `5.3.0` wheel:
+[real A with sanitized samples and the M094 case](examples/v5_3_real_stream.html)
+([JSON](examples/v5_3_real_stream.json)),
+[real SmolLM2-360M TRL 20 groups](examples/v5_3_smollm2_360m_stream.html)
+([JSON](examples/v5_3_smollm2_360m_stream.json)), and the
+[malicious-text security probe](examples/v5_3_security_stream.html)
+([JSON](examples/v5_3_security_stream.json)). The security probe is explicitly
+synthetic; the first two use real canonical run records.
+
+### V5.2.1 reliability capabilities (retained)
 
 - **Your original logs cannot become report destinations.** All writing
   commands and public exporters now share a fail-closed path preflight across

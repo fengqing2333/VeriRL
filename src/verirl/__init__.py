@@ -9,4 +9,4 @@ __all__ = [
     "dump_rollouts",
     "load_rollouts",
 ]
-__version__ = "5.2.1"
+__version__ = "5.3.0"
