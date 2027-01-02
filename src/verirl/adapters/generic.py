@@ -12,6 +12,7 @@ import yaml
 
 from verirl.adapters.report import ConversionReport, ConversionResult
 from verirl.numerics import strict_json_loads
+from verirl.path_safety import ensure_safe_output_paths
 from verirl.schema import DEFAULT_REWARD_TOL, RolloutRecord, RolloutValidationError, dump_rollouts
 
 _MISSING = object()
@@ -78,8 +79,7 @@ def load_mapping(
         reward_mode = str(raw.get("reward_mode", "auto"))
         if reward_mode not in {"auto", "task", "total_only"}:
             raise ValueError(
-                "reward_mode must be 'auto', 'task', or 'total_only'; "
-                f"got {reward_mode!r}."
+                f"reward_mode must be 'auto', 'task', or 'total_only'; got {reward_mode!r}."
             )
         return GenericAdapterConfig(
             field_map=field_map,
@@ -327,8 +327,7 @@ def _convert_one(
         unknown_weights = sorted(set(cfg.aux_reward_weights) - set(aux_rewards))
         if unknown_weights:
             raise RolloutValidationError(
-                "aux_reward_weights references missing component(s): "
-                + ", ".join(unknown_weights),
+                "aux_reward_weights references missing component(s): " + ", ".join(unknown_weights),
                 line_number=line_number,
             )
     weights = (
@@ -380,9 +379,7 @@ def _convert_one(
     )
     if path is not None and entropy_mean is not None:
         source_fields["entropy_mean"] = path
-    kl_mean, path = _resolve_optional(
-        raw, "kl_mean", cfg, line_number=line_number, default=None
-    )
+    kl_mean, path = _resolve_optional(raw, "kl_mean", cfg, line_number=line_number, default=None)
     if path is not None and kl_mean is not None:
         source_fields["kl_mean"] = path
     clip_frac, path = _resolve_optional(
@@ -549,6 +546,13 @@ def convert_generic_jsonl_with_report(
     skip_invalid: bool = False,
 ) -> ConversionResult:
     """Read arbitrary mapped JSONL, validate, optionally write canonical records, and report."""
+    ensure_safe_output_paths(
+        [
+            ("input rollout log", input_path),
+            *([("mapping file", mapping)] if isinstance(mapping, (str, Path)) else []),
+        ],
+        [("--out", output_path)],
+    )
     source = Path(input_path)
     cfg = load_mapping(mapping)
     report = ConversionReport(adapter="generic")

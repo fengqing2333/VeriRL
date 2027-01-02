@@ -25,6 +25,7 @@ from verirl.numerics import (
     require_integer,
     strict_json_loads,
 )
+from verirl.path_safety import ensure_safe_output_paths
 from verirl.schema import RolloutRecord, dump_rollouts
 
 _NATIVE_RESERVED = {
@@ -79,9 +80,7 @@ def _read_jsonl(path: Path) -> list[dict[str, Any]]:
             try:
                 payload = strict_json_loads(line)
             except ValueError as exc:
-                raise ValueError(
-                    f"{path.name}:{line_number}: invalid JSON ({exc})."
-                ) from exc
+                raise ValueError(f"{path.name}:{line_number}: invalid JSON ({exc}).") from exc
             if not isinstance(payload, dict):
                 raise ValueError(f"{path.name}:{line_number}: expected a JSON object.")
             payload["_source_line"] = line_number
@@ -174,15 +173,9 @@ def _verify_native_content(
             declared_files = export.get("native_files")
             if declared_files is not None:
                 if not isinstance(declared_files, Mapping):
-                    raise ValueError(
-                        f"{source_name}: export.native_files must be an object."
-                    )
+                    raise ValueError(f"{source_name}: export.native_files must be an object.")
                 for name, digest_value in declared_files.items():
-                    if (
-                        not isinstance(name, str)
-                        or not name
-                        or not isinstance(digest_value, str)
-                    ):
+                    if not isinstance(name, str) or not name or not isinstance(digest_value, str):
                         raise ValueError(
                             f"{source_name}: export.native_files must map file names "
                             "to SHA-256 strings."
@@ -284,9 +277,7 @@ def _validate_single_batch_provenance(
         )
     configured_generations = configuration.get("num_generations")
     if configured_generations is not None:
-        generations = require_integer(
-            configured_generations, "num_generations", minimum=2
-        )
+        generations = require_integer(configured_generations, "num_generations", minimum=2)
         if generations != requested_num_generations:
             raise ValueError(
                 f"{source_name}: num_generations={generations} in provenance does not "
@@ -405,9 +396,7 @@ def _load_sidecar(
             if column not in rewards:
                 raise ValueError(f"Sidecar row {line}: reward column {column!r} is absent.")
             side_value = _finite_number(rewards[column], f"sidecar.rewards.{column}")
-            native_value = _finite_number(
-                native_rows[index][column], f"native.{column}"
-            )
+            native_value = _finite_number(native_rows[index][column], f"native.{column}")
             if side_value != native_value:
                 raise ValueError(
                     f"Group sidecar mismatch at native row {index + 1} in reward {column!r}; "
@@ -562,10 +551,23 @@ def convert_trl_native_with_report(
         raise ValueError("num_generations must be >= 2 to reconstruct TRL groups.")
     if not isinstance(task_reward_key, str) or not task_reward_key:
         raise ValueError("An explicit task_reward_key is required for native TRL logs.")
+    ensure_safe_output_paths(
+        [
+            ("input native log", input_path),
+            *([("native provenance", provenance_path)] if provenance_path is not None else []),
+            *([("group sidecar", sidecar_path)] if sidecar_path is not None else []),
+        ],
+        [("--out", output_path)],
+    )
     rows = _load_rows(input_path)
     reward_columns = _reward_columns(rows, reward_columns)
     provenance_info: dict[str, Any] | None = None
     provenance_file = _discover_provenance(input_path, provenance_path)
+    if provenance_file is not None:
+        ensure_safe_output_paths(
+            [("native provenance", provenance_file)],
+            [("--out", output_path)],
+        )
     if provenance_file is not None:
         try:
             provenance_payload = strict_json_loads(provenance_file.read_text(encoding="utf-8"))
@@ -589,8 +591,7 @@ def convert_trl_native_with_report(
         provenance_info.update(integrity)
         if integrity["content_complete"] is False and not allow_partial_native:
             details = "; ".join(
-                f"{check['check']} expected {check['expected']!r}, "
-                f"observed {check['observed']!r}"
+                f"{check['check']} expected {check['expected']!r}, observed {check['observed']!r}"
                 for check in integrity["content_checks"]
                 if not check["matched"]
             )
@@ -750,10 +751,7 @@ def convert_trl_native_with_report(
         rows_by_step[step].append((line_number, row))
 
     for step in step_order:
-        files = {
-            str(row.get("_native_source_file", "unknown"))
-            for _, row in rows_by_step[step]
-        }
+        files = {str(row.get("_native_source_file", "unknown")) for _, row in rows_by_step[step]}
         if len(files) > 1:
             raise ValueError(
                 f"Step {step} spans native files {sorted(files)}. Multi-file shards need "
@@ -772,9 +770,7 @@ def convert_trl_native_with_report(
             )
         prompts_in_step: set[str] = set()
         for group_index in range(len(step_rows) // num_generations):
-            chunk = step_rows[
-                group_index * num_generations : (group_index + 1) * num_generations
-            ]
+            chunk = step_rows[group_index * num_generations : (group_index + 1) * num_generations]
             prompts = []
             for line_number, row in chunk:
                 prompt = row.get("prompt")
@@ -784,9 +780,7 @@ def convert_trl_native_with_report(
                         "completions log."
                     )
                 if not isinstance(row.get("completion"), str):
-                    raise ValueError(
-                        f"Line {line_number}: native TRL completion must be a string."
-                    )
+                    raise ValueError(f"Line {line_number}: native TRL completion must be a string.")
                 prompts.append(prompt)
             if len(set(prompts)) != 1:
                 raise ValueError(
@@ -851,38 +845,27 @@ def convert_trl_native_with_report(
                     truncated = False
                     truncation_recorded = False
                 reward_values = {
-                    column: _finite_number(row[column], column)
-                    for column in reward_columns
+                    column: _finite_number(row[column], column) for column in reward_columns
                 }
                 task_reward = reward_values[task_reward_key]
-                aux_rewards = {
-                    column: reward_values[column] for column in aux_columns
-                }
+                aux_rewards = {column: reward_values[column] for column in aux_columns}
                 total_reward = finite_fsum(
                     [
                         task_reward,
-                        *(
-                            aux_weights[column] * aux_rewards[column]
-                            for column in aux_columns
-                        ),
+                        *(aux_weights[column] * aux_rewards[column] for column in aux_columns),
                     ],
                     "the weighted total reward",
                 )
                 advantage = row.get("advantage")
                 logged_advantage = (
-                    None
-                    if advantage is None
-                    else _finite_number(advantage, "advantage")
+                    None if advantage is None else _finite_number(advantage, "advantage")
                 )
                 version = trainer_version or row.get("_trainer_version") or "unspecified"
                 schedule_verified = bool(
-                    provenance_info is not None
-                    and provenance_info.get("schedule_verified") is True
+                    provenance_info is not None and provenance_info.get("schedule_verified") is True
                 )
                 content_complete = (
-                    None
-                    if provenance_info is None
-                    else provenance_info.get("content_complete")
+                    None if provenance_info is None else provenance_info.get("content_complete")
                 )
                 if sidecar_row is not None:
                     advantage_batch_id = (
@@ -891,9 +874,7 @@ def convert_trl_native_with_report(
                         else None
                     )
                 else:
-                    advantage_batch_id = (
-                        f"native_step_{step}" if schedule_verified else None
-                    )
+                    advantage_batch_id = f"native_step_{step}" if schedule_verified else None
                 metadata = {
                     "native_trainer": {
                         "name": "trl",
@@ -920,9 +901,7 @@ def convert_trl_native_with_report(
                             if provenance_info is None
                             else provenance_info.get("integrity_status")
                         ),
-                        "provenance_verified": bool(
-                            schedule_verified and content_complete is True
-                        ),
+                        "provenance_verified": bool(schedule_verified and content_complete is True),
                         "advantage_batch_id": advantage_batch_id,
                         "batch_boundaries_verified": schedule_verified,
                         "expected_records": (
@@ -968,9 +947,7 @@ def convert_trl_native_with_report(
                         if sidecar_row is not None
                         else "@assumed:num_generations"
                     ),
-                    "truncated": (
-                        "truncated" if truncation_recorded else "@unknown:not_recorded"
-                    ),
+                    "truncated": ("truncated" if truncation_recorded else "@unknown:not_recorded"),
                 }
                 if sidecar_row is not None:
                     metadata["native_grouping"]["generation_batch_index"] = sidecar_row[

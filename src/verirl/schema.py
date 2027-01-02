@@ -14,6 +14,7 @@ from verirl.numerics import (
     strict_json_dumps,
     strict_json_loads,
 )
+from verirl.path_safety import PathEntries, ensure_safe_output_paths
 
 REQUIRED_FIELDS: tuple[str, ...] = (
     "step",
@@ -85,9 +86,7 @@ def _require_optional_finite_float(value: Any, name: str) -> float | None:
 def _require_optional_fraction(value: Any, name: str) -> float | None:
     result = _require_optional_finite_float(value, name)
     if result is not None and not 0.0 <= result <= 1.0:
-        raise RolloutValidationError(
-            f"Field '{name}' must be in [0, 1], got {result}."
-        )
+        raise RolloutValidationError(f"Field '{name}' must be in [0, 1], got {result}.")
     return result
 
 
@@ -103,9 +102,7 @@ def _require_optional_bool(value: Any, name: str) -> bool | None:
 
 def _require_bool(value: Any, name: str) -> bool:
     if not isinstance(value, bool):
-        raise RolloutValidationError(
-            f"Field '{name}' must be a bool, got {type(value).__name__}."
-        )
+        raise RolloutValidationError(f"Field '{name}' must be a bool, got {type(value).__name__}.")
     return value
 
 
@@ -225,9 +222,7 @@ class RolloutRecord:
         completion_id = _require_str(self.completion_id, "completion_id", non_empty=True)
         prompt = _require_str(self.prompt, "prompt", non_empty=False)
         completion = _require_str(self.completion, "completion", non_empty=False)
-        completion_tokens = _require_int(
-            self.completion_tokens, "completion_tokens", min_value=0
-        )
+        completion_tokens = _require_int(self.completion_tokens, "completion_tokens", min_value=0)
         task_reward = _require_optional_finite_float(self.task_reward, "task_reward")
         aux_rewards = _validate_aux_rewards(self.aux_rewards)
         total_reward = _require_finite_float(self.total_reward, "total_reward")
@@ -238,9 +233,7 @@ class RolloutRecord:
         entropy_mean = _require_optional_finite_float(self.entropy_mean, "entropy_mean")
         kl_mean = _require_optional_finite_float(self.kl_mean, "kl_mean")
         clip_frac = _require_optional_fraction(self.clip_frac, "clip_frac")
-        logged_advantage = _require_optional_finite_float(
-            self.logged_advantage, "logged_advantage"
-        )
+        logged_advantage = _require_optional_finite_float(self.logged_advantage, "logged_advantage")
         weights = _validate_aux_weights(self.aux_weights)
         group_size = _require_optional_positive_int(self.group_size, "group_size")
         source_line = _require_optional_positive_int(self.source_line, "source_line")
@@ -258,9 +251,7 @@ class RolloutRecord:
             )
         if strict_total_reward and not (task_reward is None and not aux_rewards):
             if weights is not None:
-                contributions = [
-                    v * weights.get(k, 1.0) for k, v in aux_rewards.items()
-                ]
+                contributions = [v * weights.get(k, 1.0) for k, v in aux_rewards.items()]
             else:
                 contributions = list(aux_rewards.values())
             try:
@@ -314,8 +305,7 @@ class RolloutRecord:
             contributions = list(self.aux_rewards.values())
         else:
             contributions = [
-                value * self.aux_weights.get(name, 1.0)
-                for name, value in self.aux_rewards.items()
+                value * self.aux_weights.get(name, 1.0) for name, value in self.aux_rewards.items()
             ]
         return float(finite_fsum(contributions, "the weighted auxiliary reward"))
 
@@ -392,9 +382,7 @@ class RolloutRecord:
                 kl_mean=data.get("kl_mean"),
                 clip_frac=data.get("clip_frac"),
                 logged_advantage=data.get("logged_advantage"),
-                aux_weights=(
-                    aux_weights if aux_weights is not None else data.get("aux_weights")
-                ),
+                aux_weights=(aux_weights if aux_weights is not None else data.get("aux_weights")),
                 group_size=data.get("group_size"),
                 source_line=data.get("source_line"),
                 source_fields={} if data.get("source_fields") is None else data["source_fields"],
@@ -484,8 +472,10 @@ def dump_rollouts(
     path: str | Path,
     *,
     check_unique: bool = True,
+    protected_inputs: PathEntries | None = None,
 ) -> None:
     """Write validated RolloutRecord objects to a UTF-8 JSONL file."""
+    ensure_safe_output_paths(protected_inputs, {"--out-rollouts": path})
     if check_unique:
         seen: set[tuple[int, str, str]] = set()
         for idx, record in enumerate(records, start=1):

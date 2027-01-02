@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from verirl.numerics import atomic_write_text, validate_finite_tree
+from verirl.path_safety import PathEntries, ensure_safe_output_paths
 from verirl.visualization.assets import CSS, JS
 from verirl.visualization.sanitize import sanitize_label
 
@@ -207,9 +208,11 @@ def export_workbench_html(
     output_path: str | Path,
     *,
     json_path: str | Path | None = None,
+    protected_inputs: PathEntries | None = None,
 ) -> Path:
     """Atomically write the single-file HTML and optional backend JSON model."""
     document = render_workbench_html(data)
+    ensure_safe_output_paths(protected_inputs, {"--out": output_path, "--json": json_path})
     json_text = None
     if json_path is not None:
         validate_finite_tree(data, context="workbench JSON")

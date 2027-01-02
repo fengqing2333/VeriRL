@@ -10,6 +10,7 @@ from typing import Any
 
 from verirl.adapters.report import ConversionReport, ConversionResult
 from verirl.numerics import strict_json_loads
+from verirl.path_safety import ensure_safe_output_paths
 from verirl.schema import RolloutRecord, RolloutValidationError, dump_rollouts, load_rollouts
 
 # Names that are unambiguous enough for backward-compatible automatic detection.
@@ -37,9 +38,7 @@ def _as_float(value: Any, name: str) -> float:
 
 def _as_bool(value: Any, name: str) -> bool:
     if not isinstance(value, bool):
-        raise RolloutValidationError(
-            f"Field '{name}' must be a bool, got {type(value).__name__}."
-        )
+        raise RolloutValidationError(f"Field '{name}' must be a bool, got {type(value).__name__}.")
     return value
 
 
@@ -250,9 +249,7 @@ def _split_single_rewards(
         if aux_raw is None:
             aux_rewards: dict[str, float] = {}
         elif isinstance(aux_raw, Mapping):
-            aux_rewards = {
-                str(k): _as_float(v, f"aux_rewards.{k}") for k, v in aux_raw.items()
-            }
+            aux_rewards = {str(k): _as_float(v, f"aux_rewards.{k}") for k, v in aux_raw.items()}
         else:
             raise RolloutValidationError(
                 f"Field 'aux_rewards' must be a mapping, got {type(aux_raw).__name__}.",
@@ -278,9 +275,7 @@ def _split_single_rewards(
         result["aux_rewards"] = aux_rewards
         result["aux_weights"] = weights
         result["task_key"] = None if result["task_reward"] is None else "task_reward"
-        result["task_key_source"] = (
-            "direct" if result["task_reward"] is not None else "total_only"
-        )
+        result["task_key_source"] = "direct" if result["task_reward"] is not None else "total_only"
         result["total_reward"] = (
             _as_float(raw["total_reward"], "total_reward")
             if raw.get("total_reward") is not None
@@ -317,9 +312,7 @@ def _split_single_rewards(
             for k, v in rewards_obj.items()
             if str(k) != task_key
         }
-        weights, weight_source = _reward_weights(
-            raw, keys, task_key, line_number=line_number
-        )
+        weights, weight_source = _reward_weights(raw, keys, task_key, line_number=line_number)
         result.update(
             task_reward=task_reward,
             aux_rewards=aux_rewards,
@@ -682,9 +675,7 @@ def _convert_batched(
     if weights is not None:
         for key, _weight in weights.items():
             if key not in reward_dict:
-                raise RolloutValidationError(
-                    f"Reward weight references missing component '{key}'."
-                )
+                raise RolloutValidationError(f"Reward weight references missing component '{key}'.")
 
     total_raw = raw.get("total_reward")
     totals: list[float] | None = None
@@ -793,8 +784,7 @@ def _convert_batched(
                 key: values[idx] for key, values in reward_dict.items() if key != task_key
             }
             weighted_aux = sum(
-                value * (weights or {}).get(name, 1.0)
-                for name, value in aux_rewards.items()
+                value * (weights or {}).get(name, 1.0) for name, value in aux_rewards.items()
             )
             computed_total = task_reward + weighted_aux
             task_fields = {
@@ -1069,11 +1059,7 @@ def convert_trl_records_with_report(
     prompt_counter = {} if _prompt_counter is None else _prompt_counter
     group_counter = {} if _group_counter is None else _group_counter
     raw_list = list(raw_records)
-    lines = (
-        list(_source_lines)
-        if _source_lines is not None
-        else list(range(1, len(raw_list) + 1))
-    )
+    lines = list(_source_lines) if _source_lines is not None else list(range(1, len(raw_list) + 1))
     if len(lines) != len(raw_list):
         raise ValueError(
             f"source line count ({len(lines)}) does not match raw record count ({len(raw_list)})."
@@ -1125,6 +1111,10 @@ def convert_trl_jsonl_with_report(
     skip_invalid: bool = False,
 ) -> ConversionResult:
     """Read TRL JSONL with true source line numbers and optionally write canonical records."""
+    ensure_safe_output_paths(
+        [("input rollout log", input_path)],
+        [("--out", output_path)],
+    )
     source = Path(input_path)
     report = ConversionReport(adapter="trl")
     items: list[tuple[int, Any]] = []

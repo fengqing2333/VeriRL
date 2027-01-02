@@ -211,6 +211,15 @@ try {
     await sleep(80);
     const named = await evaluate(`(() => { const E=window.__VERIRL_APP__.data.experiments[0]; const g=E.groups.find((x)=>x.case_labels && x.case_labels.length); return {label: document.getElementById('group-detail').querySelector('.detail-title')?.textContent || '', candidates: document.querySelectorAll('#group-detail .candidate').length, expected: g.candidates_displayed, groupId:g.group_id, labels:g.case_labels, visible:!document.getElementById('section-groups').hidden, text:document.getElementById('group-detail').textContent.slice(0,700)}; })()`);
     check("named case shortcut opens exact group and candidate rows", named.visible && named.candidates === named.expected && named.candidates > 0 && named.text.includes(named.groupId), JSON.stringify(named));
+    const caseButtons = await evaluate(`Array.from(document.querySelectorAll('#case-shortcuts button')).map((b) => b.textContent)`);
+    const checkedCases = [];
+    for (let index = 0; index < caseButtons.length; index += 1) {
+      await evaluate(`document.querySelector('.nav-btn[data-section="overview"]').click(); document.querySelectorAll('#case-shortcuts button')[${index}].click()`);
+      await sleep(50);
+      const state = await evaluate(`(() => { const app=window.__VERIRL_APP__; const g=app.data.experiments[0].groups.find((x)=>x.key===app.state.selectedGroup); return {label: document.querySelectorAll('#case-shortcuts button')[${index}].textContent, groupId:g?.group_id, labels:g?.case_labels, rendered:document.querySelectorAll('#group-detail .candidate').length, expected:g?.candidates_displayed, text:document.getElementById('group-detail').textContent, visible:!document.getElementById('section-groups').hidden}; })()`);
+      checkedCases.push({index, label: state.label, groupId: state.groupId, ok: state.visible && Boolean(state.groupId) && Array.isArray(state.labels) && state.labels.length > 0 && state.labels.every((label) => state.label.includes(label)) && state.label.startsWith("Inspect ") && state.rendered === state.expected && state.rendered > 0 && state.text.includes(state.groupId)});
+    }
+    check("all retained named-case shortcuts reach their exact group and candidate rows", checkedCases.length > 0 && checkedCases.every((item) => item.ok), JSON.stringify(checkedCases));
   } else {
     await evaluate(`document.querySelector('.nav-btn[data-section="groups"]').click()`);
     await evaluate(`(() => { const E=window.__VERIRL_APP__.data.experiments[0]; const input=document.getElementById('group-search'); input.value=E.groups[0].group_id; input.dispatchEvent(new Event('input',{bubbles:true})); document.querySelector('#group-table-body .group-row').click(); })()`);

@@ -6,6 +6,7 @@ from pathlib import Path
 
 from verirl.diagnostics.metrics import DiagnosticReport
 from verirl.numerics import atomic_write_text, strict_json_dumps
+from verirl.path_safety import PathEntries, ensure_safe_output_paths
 
 
 def _esc(text: str) -> str:
@@ -39,15 +40,9 @@ def render_markdown_report(report: DiagnosticReport) -> str:
     telemetry = report.training_telemetry
     cfg = report.config
     if cfg.normalization == "group":
-        formula = (
-            "(R_i - group_mean) / "
-            f"(std_group(ddof={cfg.std_ddof}) + eps={cfg.eps:g})"
-        )
+        formula = f"(R_i - group_mean) / (std_group(ddof={cfg.std_ddof}) + eps={cfg.eps:g})"
     elif cfg.normalization == "batch":
-        formula = (
-            "(R_i - group_mean) / "
-            f"(std_batch(ddof={cfg.std_ddof}) + eps={cfg.eps:g})"
-        )
+        formula = f"(R_i - group_mean) / (std_batch(ddof={cfg.std_ddof}) + eps={cfg.eps:g})"
     else:
         formula = "R_i - group_mean"
 
@@ -133,9 +128,7 @@ def render_markdown_report(report: DiagnosticReport) -> str:
         lines.extend(["", "| Severity | Code | Detail | Source lines |", "|---|---|---|---|"])
         for issue in quality.issues:
             source = ", ".join(str(line) for line in issue.source_lines) or "—"
-            lines.append(
-                f"| {issue.severity} | `{issue.code}` | {_esc(issue.detail)} | {source} |"
-            )
+            lines.append(f"| {issue.severity} | `{issue.code}` | {_esc(issue.detail)} | {source} |")
     else:
         lines.append("")
         lines.append("No data-quality limitations were detected.")
@@ -177,8 +170,7 @@ def render_markdown_report(report: DiagnosticReport) -> str:
             )
         mean_task = "N/A" if sm.mean_task_reward is None else f"{sm.mean_task_reward:.3f}"
         lines.append(
-            f"| {sm.step} | {group_cells} | {sm.mean_total_reward:.3f} | "
-            f"{mean_task} | {eval_str} |"
+            f"| {sm.step} | {group_cells} | {sm.mean_total_reward:.3f} | {mean_task} | {eval_str} |"
         )
 
     lines.extend(
@@ -205,14 +197,10 @@ def render_markdown_report(report: DiagnosticReport) -> str:
         for group in report.group_index:
             prompt_ids = ", ".join(f"`{_esc(prompt_id)}`" for prompt_id in group.prompt_ids)
             declared = (
-                str(group.declared_group_size)
-                if group.declared_group_size is not None
-                else "N/A"
+                str(group.declared_group_size) if group.declared_group_size is not None else "N/A"
             )
             source_lines = (
-                ", ".join(str(line) for line in group.source_lines)
-                if group.source_lines
-                else "N/A"
+                ", ".join(str(line) for line in group.source_lines) if group.source_lines else "N/A"
             )
             lines.append(
                 f"| {group.step} | `{_esc(group.group_id)}` | {prompt_ids} | "
@@ -256,10 +244,7 @@ def render_markdown_report(report: DiagnosticReport) -> str:
         clip_cell = telemetry_cell(
             telemetry_row.clip_frac, telemetry_row.clip_count, telemetry_row.record_count
         )
-        lines.append(
-            f"| {telemetry_row.step} | "
-            f"{kl_cell} | {entropy_cell} | {clip_cell} |"
-        )
+        lines.append(f"| {telemetry_row.step} | {kl_cell} | {entropy_cell} | {clip_cell} |")
     if all(trend.observed_points == 0 for trend in telemetry.trends):
         lines.extend(
             [
@@ -375,10 +360,12 @@ def write_report(
     *,
     md_path: str | Path | None = None,
     json_path: str | Path | None = None,
+    protected_inputs: PathEntries | None = None,
 ) -> str:
     """Render Markdown report and optionally persist Markdown and/or JSON files."""
     json_text = strict_json_dumps(report.to_dict(), context="diagnostic report") + "\n"
     markdown = render_markdown_report(report)
+    ensure_safe_output_paths(protected_inputs, {"--out": md_path, "--json": json_path})
     # Validate the full report before creating either requested artifact.
     if md_path is not None:
         atomic_write_text(md_path, markdown)

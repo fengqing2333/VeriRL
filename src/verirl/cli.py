@@ -25,7 +25,8 @@ from verirl.diagnostics import (
     write_advantage_audit,
     write_report,
 )
-from verirl.numerics import strict_json_loads
+from verirl.numerics import atomic_write_text, strict_json_loads
+from verirl.path_safety import ensure_safe_output_paths
 from verirl.policy_compare import (
     PolicyCompareConfig,
     compare_policy_files,
@@ -477,6 +478,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="Attach a display label such as M094 to one exact group; repeatable.",
     )
     visual_parser.add_argument(
+        "--case-experiment",
+        action="append",
+        default=[],
+        metavar="CASE_LABEL=EXPERIMENT_LABEL",
+        help=(
+            "Scope one --case-label to an experiment. Required when that label would "
+            "otherwise match groups in multiple experiments; repeatable."
+        ),
+    )
+    visual_parser.add_argument(
         "--include-samples",
         action="store_true",
         help="Embed bounded, lightly redacted prompt/completion excerpts.",
@@ -501,6 +512,10 @@ def build_parser() -> argparse.ArgumentParser:
 
 def _cmd_diagnose(args: argparse.Namespace) -> int:
     try:
+        ensure_safe_output_paths(
+            [("rollout input", args.rollouts)],
+            {"--out": args.out, "--json": args.json_out},
+        )
         records = load_rollouts(args.rollouts)
         config = DiagnosticConfig(
             top_k=args.top_k,
@@ -511,7 +526,12 @@ def _cmd_diagnose(args: argparse.Namespace) -> int:
             config_source="cli:diagnose",
         )
         report = analyze_rollouts(records, config=config)
-        markdown = write_report(report, md_path=args.out, json_path=args.json_out)
+        markdown = write_report(
+            report,
+            md_path=args.out,
+            json_path=args.json_out,
+            protected_inputs=[("rollout input", args.rollouts)],
+        )
     except (FileNotFoundError, RolloutValidationError, ValueError, OverflowError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
@@ -535,6 +555,20 @@ def _parse_aux_reward_weights(items: Sequence[str]) -> dict[str, float]:
 
 def _cmd_convert(args: argparse.Namespace) -> int:
     try:
+        protected_inputs: list[tuple[str, object]] = [
+            ("rollout input", args.input),
+        ]
+        for label, value in (
+            ("mapping file", args.mapping),
+            ("native provenance", args.native_provenance),
+            ("group sidecar", args.group_sidecar),
+        ):
+            if value is not None:
+                protected_inputs.append((label, value))
+        ensure_safe_output_paths(
+            protected_inputs,
+            {"--out": args.out, "--conversion-report": args.conversion_report},
+        )
         if args.adapter == "trl":
             result = convert_trl_jsonl_with_report(
                 args.input,
@@ -589,11 +623,9 @@ def _cmd_convert(args: argparse.Namespace) -> int:
     report = result.report
     if args.conversion_report is not None:
         target = Path(args.conversion_report)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(
-            json.dumps(report.to_dict(), ensure_ascii=False, indent=2),
-            encoding="utf-8",
-            newline="\n",
+        atomic_write_text(
+            target,
+            json.dumps(report.to_dict(), ensure_ascii=False, indent=2) + "\n",
         )
     mapping_label = report.task_reward_key or "total-only/unavailable"
     print(
@@ -611,6 +643,10 @@ def _cmd_convert(args: argparse.Namespace) -> int:
 
 def _cmd_audit_advantages(args: argparse.Namespace) -> int:
     try:
+        ensure_safe_output_paths(
+            [("rollout input", args.rollouts)],
+            {"--out": args.out, "--json": args.json_out},
+        )
         records, input_lines = load_rollouts_with_locations(args.rollouts)
         config = AdvantageAuditConfig(
             eps=args.eps,
@@ -629,6 +665,7 @@ def _cmd_audit_advantages(args: argparse.Namespace) -> int:
             report,
             md_path=args.out,
             json_path=args.json_out,
+            protected_inputs=[("rollout input", args.rollouts)],
         )
     except (FileNotFoundError, RolloutValidationError, ValueError, OverflowError) as exc:
         print(f"error: {exc}", file=sys.stderr)
@@ -657,8 +694,7 @@ def _cmd_visualize(args: argparse.Namespace) -> int:
             path = Path(raw_path)
             entries.append((path.stem or f"Experiment {index + 1}", path))
         entries.extend(
-            (label, Path(path))
-            for label, path in _named_cli_pairs(args.experiment, "--experiment")
+            (label, Path(path)) for label, path in _named_cli_pairs(args.experiment, "--experiment")
         )
         if not entries:
             raise ValueError(
@@ -674,13 +710,9 @@ def _cmd_visualize(args: argparse.Namespace) -> int:
             if label in normalization_overrides:
                 raise ValueError(f"Duplicate normalization override for {label!r}.")
             if label not in labels:
-                raise ValueError(
-                    f"Normalization override refers to unknown experiment {label!r}."
-                )
+                raise ValueError(f"Normalization override refers to unknown experiment {label!r}.")
             normalization_overrides[label] = mode
-        conversion_paths = dict(
-            _named_cli_pairs(args.conversion_report, "--conversion-report")
-        )
+        conversion_paths = dict(_named_cli_pairs(args.conversion_report, "--conversion-report"))
         unknown_conversion = set(conversion_paths) - set(labels)
         if unknown_conversion:
             raise ValueError(
@@ -692,6 +724,13 @@ def _cmd_visualize(args: argparse.Namespace) -> int:
             if name in case_labels:
                 raise ValueError(f"Duplicate case label {name!r}.")
             case_labels[name] = spec
+        case_experiments: dict[str, str] = {}
+        for name, experiment_label in _named_cli_pairs(args.case_experiment, "--case-experiment"):
+            if name in case_experiments:
+                raise ValueError(f"Duplicate case experiment scope for {name!r}.")
+            if name not in case_labels:
+                raise ValueError(f"--case-experiment refers to unknown case label {name!r}.")
+            case_experiments[name] = experiment_label
         experiments: list[WorkbenchExperiment] = []
         for label, path in entries:
             records = load_rollouts(path)
@@ -701,9 +740,7 @@ def _cmd_visualize(args: argparse.Namespace) -> int:
                     Path(conversion_paths[label]).read_text(encoding="utf-8")
                 )
                 if not isinstance(conversion_payload, dict):
-                    raise ValueError(
-                        f"Conversion report for {label!r} must be a JSON object."
-                    )
+                    raise ValueError(f"Conversion report for {label!r} must be a JSON object.")
                 provenance = conversion_payload.get("provenance")
                 conversion_provenance = provenance if isinstance(provenance, dict) else None
             experiments.append(
@@ -725,6 +762,16 @@ def _cmd_visualize(args: argparse.Namespace) -> int:
             if not isinstance(payload, dict):
                 raise ValueError("--policy-report must contain a JSON object.")
             policy_report = payload
+        protected_inputs: list[tuple[str, object]] = []
+        for index, (label, path) in enumerate(entries):
+            option = "--experiment" if index >= len(args.rollouts) else "rollout input"
+            protected_inputs.append((f"{option} {label}", path))
+        for label, raw in _named_cli_pairs(args.conversion_report, "--conversion-report"):
+            protected_inputs.append((f"--conversion-report {label}", raw))
+        if args.policy_report is not None:
+            protected_inputs.append(("--policy-report", args.policy_report))
+        # Checkpoint every visible input before loading or writing any report.
+        ensure_safe_output_paths(protected_inputs, {"--out": args.out, "--json": args.json_out})
         limits = WorkbenchLimits(
             max_detail_groups=args.max_detail_groups,
             max_candidates_per_group=args.max_candidates_per_group,
@@ -740,6 +787,7 @@ def _cmd_visualize(args: argparse.Namespace) -> int:
             include_samples=args.include_samples,
             sample_experiments=args.sample_experiment,
             case_labels=case_labels,
+            case_experiments=case_experiments,
             policy_report=policy_report,
             policy_source_name=(
                 None if args.policy_report is None else Path(args.policy_report).name
@@ -748,7 +796,12 @@ def _cmd_visualize(args: argparse.Namespace) -> int:
             title=args.title,
             config_source="cli:visualize",
         )
-        target = export_workbench_html(data, args.out, json_path=args.json_out)
+        target = export_workbench_html(
+            data,
+            args.out,
+            json_path=args.json_out,
+            protected_inputs=protected_inputs,
+        )
     except (
         OSError,
         RolloutValidationError,
@@ -783,6 +836,15 @@ def _cmd_visualize(args: argparse.Namespace) -> int:
 
 def _cmd_eval(args: argparse.Namespace) -> int:
     try:
+        protected_inputs = [("predictions input", args.predictions), ("tasks input", args.tasks)]
+        ensure_safe_output_paths(
+            protected_inputs,
+            {
+                "--out-report": args.out_report,
+                "--json": args.json_out,
+                "--out-rollouts": args.out_rollouts,
+            },
+        )
         tasks = load_task_examples(args.tasks)
         predictions = load_predictions(args.predictions)
         capabilities = get_plugin_capabilities(args.task)
@@ -801,8 +863,17 @@ def _cmd_eval(args: argparse.Namespace) -> int:
         evaluator = get_evaluator(args.task)
         summary, rollouts = evaluate_predictions(tasks, predictions, verifier, evaluator)
         if args.out_rollouts is not None:
-            dump_rollouts(rollouts, args.out_rollouts)
-        markdown = write_eval_report(summary, md_path=args.out_report, json_path=args.json_out)
+            dump_rollouts(
+                rollouts,
+                args.out_rollouts,
+                protected_inputs=protected_inputs,
+            )
+        markdown = write_eval_report(
+            summary,
+            md_path=args.out_report,
+            json_path=args.json_out,
+            protected_inputs=protected_inputs,
+        )
     except (FileNotFoundError, KeyError, RolloutValidationError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
@@ -846,11 +917,34 @@ def _cmd_train(args: argparse.Namespace) -> int:
 
 
 def _cmd_compare(args: argparse.Namespace) -> int:
+    protected_inputs: list[tuple[str, object]] = [("run input", run) for run in args.runs]
+    if args.tasks is not None:
+        protected_inputs.append(("tasks input", args.tasks))
+    for label, value in (
+        ("mapping file", args.mapping),
+        ("baseline mapping", args.baseline_mapping),
+        ("candidate mapping", args.candidate_mapping),
+    ):
+        if value is not None:
+            protected_inputs.append((label, value))
+    try:
+        ensure_safe_output_paths(
+            protected_inputs,
+            {"--out": args.out, "--json": args.json_out},
+        )
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
     if args.analysis == "policy":
         return _cmd_compare_policy(args)
     try:
         report = compare_runs(args.runs, names=args.names)
-        markdown = write_compare_report(report, md_path=args.out, json_path=args.json_out)
+        markdown = write_compare_report(
+            report,
+            md_path=args.out,
+            json_path=args.json_out,
+            protected_inputs=protected_inputs,
+        )
     except (
         FileNotFoundError,
         RolloutValidationError,
@@ -912,7 +1006,11 @@ def _cmd_compare_policy(args: argparse.Namespace) -> int:
             config=config,
         )
         markdown = write_policy_comparison(
-            comparison, md_path=args.out, json_path=args.json_out
+            comparison,
+            md_path=args.out,
+            json_path=args.json_out,
+            protected_inputs=[("run input", run) for run in args.runs]
+            + ([("tasks input", args.tasks)] if args.tasks is not None else []),
         )
     except (
         FileNotFoundError,

@@ -19,6 +19,8 @@ from typing import Any
 import numpy as np
 import yaml
 
+from verirl.numerics import atomic_write_text
+from verirl.path_safety import PathEntries, ensure_safe_output_paths
 from verirl.verifiers.base import HeldoutEvaluator, TaskExample
 
 _MISSING = object()
@@ -103,9 +105,7 @@ def load_policy_mapping(
         if not isinstance(raw, Mapping):
             raise ValueError("Policy field mapping must be a YAML/JSON object.")
     else:
-        raise TypeError(
-            "mapping must be a path, mapping, or None; " f"got {type(mapping).__name__}."
-        )
+        raise TypeError(f"mapping must be a path, mapping, or None; got {type(mapping).__name__}.")
     raw = dict(raw)
     if "field_map" in raw:
         nested = raw["field_map"]
@@ -189,9 +189,7 @@ def _read_raw_records(path: str | Path) -> list[tuple[int | None, Any]]:
                 try:
                     rows.append((line_number, json.loads(stripped)))
                 except json.JSONDecodeError as exc:
-                    raise ValueError(
-                        f"{source}:{line_number}: invalid JSON ({exc.msg})."
-                    ) from exc
+                    raise ValueError(f"{source}:{line_number}: invalid JSON ({exc.msg}).") from exc
         return rows
     if suffix == ".json":
         try:
@@ -245,9 +243,7 @@ def load_policy_records(
         if not item_id.strip():
             raise ValueError(f"{source_label}: item_id must be non-empty.")
 
-        dataset_value, _ = _get_field(
-            raw, mapping_dict, "dataset", source_label=source_label
-        )
+        dataset_value, _ = _get_field(raw, mapping_dict, "dataset", source_label=source_label)
         dataset_text = (
             str(dataset_value)
             if dataset_value is not _MISSING and dataset_value is not None
@@ -273,9 +269,7 @@ def load_policy_records(
 
         correct_value: Any = _MISSING
         if "correct" in mapping_dict:
-            correct_value, _ = _get_field(
-                raw, mapping_dict, "correct", source_label=source_label
-            )
+            correct_value, _ = _get_field(raw, mapping_dict, "correct", source_label=source_label)
         else:
             for field_name in ("correct", "eval_success", "is_correct", "success"):
                 if field_name in raw:
@@ -290,9 +284,7 @@ def load_policy_records(
                 )
             correct = correct_value
         elif "score" in mapping_dict:
-            score_value, _ = _get_field(
-                raw, mapping_dict, "score", source_label=source_label
-            )
+            score_value, _ = _get_field(raw, mapping_dict, "score", source_label=source_label)
             if isinstance(score_value, bool) or not isinstance(score_value, (int, float)):
                 raise ValueError(f"{source_label}: mapped score must be a finite number.")
             score = float(score_value)
@@ -388,9 +380,7 @@ def load_policy_records(
             source_label=source_label,
         )
         group = (
-            str(group_value)
-            if group_value is not _MISSING and group_value is not None
-            else "all"
+            str(group_value) if group_value is not _MISSING and group_value is not None else "all"
         )
         candidate_value, _ = _get_field(
             raw, mapping_dict, "candidate_id", source_label=source_label
@@ -433,9 +423,7 @@ def load_policy_records(
         attributes: dict[str, Any] = {}
         for key in _ATTRIBUTE_KEYS:
             if key in mapping_dict:
-                attr_value, _ = _get_field(
-                    raw, mapping_dict, key, source_label=source_label
-                )
+                attr_value, _ = _get_field(raw, mapping_dict, key, source_label=source_label)
             elif key in raw:
                 attr_value = raw[key]
             else:
@@ -527,8 +515,7 @@ def _breakdown(
     pairs: Sequence[tuple[PolicyRecord, PolicyRecord]],
 ) -> list[dict[str, Any]]:
     counts: Counter[tuple[str, str | None, str | None]] = Counter(
-        (candidate.action, candidate.error, candidate.explanation)
-        for _, candidate in pairs
+        (candidate.action, candidate.error, candidate.explanation) for _, candidate in pairs
     )
     rows = [
         {"action": action, "error": error, "explanation": explanation, "count": count}
@@ -647,9 +634,7 @@ def _bootstrap_intervals(
         "start_count": len(starts),
         "unit_definition": "(dataset, seed, scenario_id) cluster; variants share a cluster",
         "scope": (
-            "multi_start_descriptive"
-            if len(starts) > 1
-            else "single_start_within_start_only"
+            "multi_start_descriptive" if len(starts) > 1 else "single_start_within_start_only"
         ),
         "limitations": [
             "Intervals are approximate and conditional on the observed datasets and starts.",
@@ -804,9 +789,7 @@ def compare_policy_records(
     per_seed_rows: list[dict[str, Any]] = []
     seeds = sorted({candidate.seed for _, candidate in pairs})
     for seed in seeds:
-        seed_pairs = [
-            (base, cand) for base, cand in pairs if cand.seed == seed
-        ]
+        seed_pairs = [(base, cand) for base, cand in pairs if cand.seed == seed]
         row = {"seed": seed, **_seed_stats(seed_pairs)}
         per_seed_rows.append(row)
     worst_seed = min(per_seed_rows, key=lambda row: (row["delta_pp"], row["seed"]))
@@ -857,9 +840,9 @@ def compare_policy_records(
                 list
             )
             for _, candidate in selected:
-                buckets[
-                    (candidate.action, candidate.error, candidate.explanation)
-                ].append(candidate)
+                buckets[(candidate.action, candidate.error, candidate.explanation)].append(
+                    candidate
+                )
             for bucket_key in sorted(buckets, key=lambda k: tuple(str(x or "") for x in k)):
                 items = sorted(
                     buckets[bucket_key],
@@ -930,8 +913,7 @@ def compare_policy_records(
             }
         )
     if loss_action_counts.get("call") or any(
-        candidate.explanation and "premature" in candidate.explanation
-        for _, candidate in losses
+        candidate.explanation and "premature" in candidate.explanation for _, candidate in losses
     ):
         possible_causes.append(
             {
@@ -1132,9 +1114,7 @@ def render_policy_markdown(comparison: PolicyComparison) -> str:
         ]
     )
     for row_action, row in zip(matrix["actions"], matrix["matrix"], strict=True):
-        lines.append(
-            f"| `{row_action}` | " + " | ".join(str(count) for count in row) + " |"
-        )
+        lines.append(f"| `{row_action}` | " + " | ".join(str(count) for count in row) + " |")
 
     lines.extend(
         [
@@ -1283,15 +1263,14 @@ def write_policy_comparison(
     *,
     md_path: str | Path | None = None,
     json_path: str | Path | None = None,
+    protected_inputs: PathEntries | None = None,
 ) -> str:
     """Write paired policy report to Markdown and/or structured JSON."""
     markdown = render_policy_markdown(comparison)
+    ensure_safe_output_paths(protected_inputs, {"--out": md_path, "--json": json_path})
+    json_text = comparison.to_json(indent=2) + "\n"
     if md_path is not None:
-        target = Path(md_path)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(markdown, encoding="utf-8", newline="\n")
+        atomic_write_text(md_path, markdown)
     if json_path is not None:
-        target = Path(json_path)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(comparison.to_json(indent=2) + "\n", encoding="utf-8", newline="\n")
+        atomic_write_text(json_path, json_text)
     return markdown

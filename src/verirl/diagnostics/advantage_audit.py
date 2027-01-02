@@ -31,6 +31,7 @@ from verirl.numerics import (
     stable_mean,
     strict_json_dumps,
 )
+from verirl.path_safety import PathEntries, ensure_safe_output_paths
 from verirl.schema import RolloutRecord
 
 
@@ -249,14 +250,11 @@ def audit_logged_advantages(
         for index, line in enumerate(input_lines, start=1):
             require_integer(line, f"input_lines[{index - 1}]", minimum=1)
         record_lines = {
-            id(record): int(line)
-            for record, line in zip(records, input_lines, strict=True)
+            id(record): int(line) for record, line in zip(records, input_lines, strict=True)
         }
     else:
         record_lines = {
-            id(record): record.source_line
-            if record.source_line is not None
-            else i + 1
+            id(record): record.source_line if record.source_line is not None else i + 1
             for i, record in enumerate(records)
         }
     source_label = None if source_file is None else str(source_file)
@@ -265,9 +263,7 @@ def audit_logged_advantages(
     batch_ids = verified_batch_ids(records) if cfg.normalization == "batch" else None
     quality = assess_data_quality(records)
     if not quality.group_metrics_available:
-        reasons = "; ".join(
-            f"{issue.code}: {issue.detail}" for issue in quality.issues
-        )
+        reasons = "; ".join(f"{issue.code}: {issue.detail}" for issue in quality.issues)
         return AdvantageAuditReport(
             available=False,
             reason=(
@@ -385,8 +381,7 @@ def audit_logged_advantages(
         max_deviation = max(deviations_in_group) if deviations_in_group else None
         missing_count = sum(value is None for value in logged_values)
         inconsistent_records = sum(
-            item.deviation is not None and item.deviation > cfg.tolerance
-            for item in items
+            item.deviation is not None and item.deviation > cfg.tolerance for item in items
         )
         confirmed_inconsistent = inconsistent_records > 0
         if missing_count:
@@ -403,9 +398,7 @@ def audit_logged_advantages(
                     "Both evidence gaps and the confirmed deviation are retained."
                 )
             else:
-                reason_text = (
-                    f"Confirmed {inconsistent_records} candidate(s) outside tolerance."
-                )
+                reason_text = f"Confirmed {inconsistent_records} candidate(s) outside tolerance."
             if not missing_count:
                 compared += 1
                 compared_records += len(records_in_group)
@@ -501,11 +494,7 @@ def render_advantage_audit_markdown(report: AdvantageAuditReport) -> str:
         else "- **Source file**: N/A",
         f"- **Records compared**: {report.compared_records}/{report.total_records}",
         "- **Record coverage**: "
-        + (
-            f"{report.record_coverage:.1%}"
-            if report.record_coverage is not None
-            else "N/A"
-        ),
+        + (f"{report.record_coverage:.1%}" if report.record_coverage is not None else "N/A"),
         f"- **Records with logged advantage**: {report.records_with_logged_advantage}/"
         f"{report.total_records}; missing: {report.records_missing_logged_advantage}",
         f"- **Groups compared**: {report.compared_groups}/{report.total_groups}",
@@ -532,8 +521,7 @@ def render_advantage_audit_markdown(report: AdvantageAuditReport) -> str:
                 f"- Prompt ID: `{group.prompt_id}`",
                 f"- Group size: {group.group_size}",
                 f"- Mean total reward: {group.reward_mean:.9g}",
-                f"- Standard deviation: {group.reward_std:.9g} "
-                f"(ddof={group.std_ddof})",
+                f"- Standard deviation: {group.reward_std:.9g} (ddof={group.std_ddof})",
                 "- Normalization denominator std: "
                 + (
                     f"{group.denominator_std:.9g}"
@@ -544,8 +532,7 @@ def render_advantage_audit_markdown(report: AdvantageAuditReport) -> str:
                 f"- Status: `{group.status}`",
                 f"- Maximum absolute deviation: {group.max_abs_deviation}",
                 f"- Inconsistent candidates: {group.inconsistent_records}",
-                f"- Missing logged advantages in group: "
-                f"{group.missing_logged_advantage_records}",
+                f"- Missing logged advantages in group: {group.missing_logged_advantage_records}",
             ]
         )
         if group.reason:
@@ -561,8 +548,8 @@ def render_advantage_audit_markdown(report: AdvantageAuditReport) -> str:
             )
             for item in group.items:
                 aux = strict_json_dumps(item.aux_rewards, context="aux rewards", indent=None)
-                logged = "N/A" if item.logged_advantage is None else (
-                    f"{item.logged_advantage:.9g}"
+                logged = (
+                    "N/A" if item.logged_advantage is None else (f"{item.logged_advantage:.9g}")
                 )
                 deviation = "N/A" if item.deviation is None else f"{item.deviation:.3e}"
                 task = "N/A" if item.task_reward is None else f"{item.task_reward:.9g}"
@@ -582,10 +569,12 @@ def write_advantage_audit(
     *,
     md_path: str | Path | None = None,
     json_path: str | Path | None = None,
+    protected_inputs: PathEntries | None = None,
 ) -> str:
     """Render Markdown and optionally write Markdown/JSON audit artifacts."""
     json_text = strict_json_dumps(report.to_dict(), context="advantage audit report") + "\n"
     markdown = render_advantage_audit_markdown(report)
+    ensure_safe_output_paths(protected_inputs, {"--out": md_path, "--json": json_path})
     # Serialization is validated before either artifact is created.
     if md_path is not None:
         atomic_write_text(md_path, markdown)

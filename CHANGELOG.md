@@ -2,6 +2,41 @@
 
 All notable changes to `VeriRL` will be documented in this file.
 
+## [5.2.1] - 2027-01-02
+
+### Fixed
+- **Original-log and destination protection**: a shared fail-closed path
+  preflight now protects every read-side rollout, conversion report, policy
+  report, task/prediction/mapping and native provenance/sidecar from being
+  replaced by `visualize`, `diagnose`, `audit-advantages`, `convert`, `eval`
+  or either `compare` mode. It checks all destinations before writing, covers
+  relative/absolute/case/separator/dot aliases, existing file identity and
+  hard links, and rejects duplicate HTML/JSON/report destinations. Public
+  export helpers accept explicit protected inputs. Conflict failures return
+  nonzero, name the options and preserve every byte.
+- **Default privacy for all path spellings**: Windows drive paths with either
+  slash, UNC, POSIX, home and quoted/URL forms are redacted, including spaces
+  and non-ASCII path components. The complete exported object and HTML receive
+  a defense-in-depth string/key privacy sweep. Distinct group, prompt,
+  candidate, experiment, category, policy-action and case identifiers that
+  collapse to the same redacted label receive deterministic internal suffixes,
+  so filtering and exact case navigation remain unambiguous.
+- **No silent named-case loss**: two different requested groups with capacity
+  one now fail before export and report the minimum required capacity. Two
+  labels on one group count as one target. Requests that match more than one
+  group or experiment are rejected as ambiguous. New
+  `--case-experiment LABEL=EXPERIMENT` scopes cross-experiment requests.
+  `case_selection` explicitly distinguishes requested labels, matched labels,
+  distinct requested groups, embedded groups and any truncated groups.
+
+### Verification
+- Added `scripts/review_v5_2_1.py`, accepting an explicit CLI and Python path,
+  with synthetic-only temporary copies. The original hard-coded 5.2.0 probe
+  remains an unchanged before-fix control.
+- Added permanent tests for path identity and APIs, all path forms and fields,
+  collision-safe identifiers, case scope/capacity/labels and all legacy
+  writing commands. See [V5.2.1 Acceptance](docs/V5_2_1_ACCEPTANCE.md).
+
 ## [5.2.0] - 2027-01-02
 
 ### Added

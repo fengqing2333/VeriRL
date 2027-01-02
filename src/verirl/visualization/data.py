@@ -25,7 +25,11 @@ from verirl.diagnostics import (
 from verirl.diagnostics.advantages import validate_normalization
 from verirl.numerics import finite_fsum, stable_mean
 from verirl.schema import RolloutRecord
-from verirl.visualization.sanitize import sanitize_label, sanitize_text
+from verirl.visualization.sanitize import (
+    sanitize_identifier_map,
+    sanitize_label,
+    sanitize_text,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -84,14 +88,33 @@ def _number(value: Any) -> float | int | None:
     return value
 
 
-def _clean_counts(values: Mapping[str, float | int]) -> dict[str, float | int]:
+def _sanitize_nested(value: Any) -> Any:
+    """Defense-in-depth privacy sweep over every exported key and value."""
+    if isinstance(value, str):
+        return sanitize_text(value, max_chars=1_000_000)
+    if isinstance(value, Mapping):
+        displays = sanitize_identifier_map(value.keys(), max_chars=200)
+        return {displays[str(key)]: _sanitize_nested(entry) for key, entry in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_sanitize_nested(entry) for entry in value]
+    return value
+
+
+def _clean_counts(
+    values: Mapping[str, float | int],
+    displays: Mapping[str, str] | None = None,
+) -> dict[str, float | int]:
     """Sanitize log category names while merging any redaction collision."""
     result: dict[str, float | int] = {}
     for key, value in values.items():
         if isinstance(value, (int, float)) and not isinstance(value, bool):
             if isinstance(value, float) and not math.isfinite(value):
                 continue
-            label = sanitize_label(key, max_chars=100)
+            label = (
+                displays.get(str(key), sanitize_label(key, max_chars=100))
+                if displays is not None
+                else sanitize_label(key, max_chars=100)
+            )
             result[label] = result.get(label, 0) + value
     return result
 
@@ -229,6 +252,7 @@ def _reward_components(
     for record in records:
         by_step[record.step].append(record)
     component_names = sorted({name for record in records for name in record.aux_rewards})
+    component_displays = sanitize_identifier_map(component_names, max_chars=100)
     component_by_id = {f"aux:{index}": name for index, name in enumerate(component_names)}
     definitions: list[tuple[str, str, str]] = [
         ("total_reward", "Total reward", "total"),
@@ -236,7 +260,7 @@ def _reward_components(
         ("aux_reward_total", "Weighted auxiliary total", "aux_total"),
     ]
     definitions.extend(
-        (component_id, f"aux · {sanitize_label(name)}", "aux_component")
+        (component_id, f"aux · {component_displays[name]}", "aux_component")
         for component_id, name in component_by_id.items()
     )
     components: list[dict[str, Any]] = []
@@ -283,6 +307,8 @@ def _step_rows(
     audit_items: Mapping[int, Sequence[Mapping[str, Any]]],
     config: DiagnosticConfig,
     std_tol: float,
+    action_displays: Mapping[str, str],
+    error_displays: Mapping[str, str],
 ) -> list[dict[str, Any]]:
     steps: list[dict[str, Any]] = []
     telemetry_by_step = {row.step: row for row in diagnostic.training_telemetry.per_step}
@@ -306,10 +332,10 @@ def _step_rows(
             else None
         )
         telemetry = telemetry_by_step.get(step)
-        action_counts = _clean_counts(metric.action_counts)
-        action_rates = _clean_counts(metric.action_rates)
-        error_counts = _clean_counts(metric.error_tag_counts)
-        error_rates = _clean_counts(metric.error_tag_rates)
+        action_counts = _clean_counts(metric.action_counts, action_displays)
+        action_rates = _clean_counts(metric.action_rates, action_displays)
+        error_counts = _clean_counts(metric.error_tag_counts, error_displays)
+        error_rates = _clean_counts(metric.error_tag_rates, error_displays)
         steps.append(
             {
                 "step": step,
@@ -399,6 +425,10 @@ def _candidate(
     *,
     include_samples: bool,
     tolerance: float,
+    completion_displays: Mapping[str, str],
+    auxiliary_displays: Mapping[str, str],
+    action_displays: Mapping[str, str],
+    error_displays: Mapping[str, str],
 ) -> dict[str, Any]:
     native = record.metadata.get("native_source")
     native_file = None
@@ -414,12 +444,10 @@ def _candidate(
     logged = item.get("logged_advantage") if item is not None else record.logged_advantage
     auxiliary: dict[str, float] = {}
     for raw_name, value in sorted(record.aux_rewards.items()):
-        name = sanitize_label(raw_name, max_chars=100)
-        if name in auxiliary:
-            name = sanitize_label(f"{raw_name} ({len(auxiliary)})", max_chars=110)
+        name = auxiliary_displays[raw_name]
         auxiliary[name] = value
     return {
-        "completion_id": sanitize_label(record.completion_id, max_chars=100),
+        "completion_id": completion_displays[record.completion_id],
         "task_reward": record.task_reward,
         "aux_rewards": auxiliary,
         "total_reward": record.total_reward,
@@ -427,8 +455,8 @@ def _candidate(
         "recomputed_advantage": (item.get("recomputed_advantage") if item is not None else None),
         "deviation": deviation,
         "confirmed_inconsistent": (deviation is not None and float(deviation) > tolerance),
-        "action_type": sanitize_label(record.action_type, max_chars=80),
-        "error_tag": sanitize_label(record.error_tag, max_chars=80),
+        "action_type": action_displays[record.action_type],
+        "error_tag": error_displays[record.error_tag],
         "completion_tokens": record.completion_tokens,
         "truncated": record.truncated,
         "eval_success": record.eval_success,
@@ -451,16 +479,23 @@ def _group_rows(
     diagnostic: Any,
     audit: Any,
     case_labels: Mapping[str, str],
+    case_displays: Mapping[str, str],
     *,
     include_samples: bool,
     tolerance: float,
     limits: WorkbenchLimits,
-) -> tuple[list[dict[str, Any]], set[str]]:
+    group_displays: Mapping[str, str],
+    prompt_displays: Mapping[str, str],
+    completion_displays: Mapping[str, str],
+    auxiliary_displays: Mapping[str, str],
+    action_displays: Mapping[str, str],
+    error_displays: Mapping[str, str],
+) -> tuple[list[dict[str, Any]], dict[str, set[tuple[int, str]]]]:
     grouped: dict[tuple[int, str], list[RolloutRecord]] = defaultdict(list)
     for record in records:
         grouped[(record.step, record.group_id)].append(record)
     audit_groups = {(group.step, group.group_id): group for group in audit.groups}
-    matched_labels: set[str] = set()
+    matched_targets: dict[str, set[tuple[int, str]]] = defaultdict(set)
     candidates: list[dict[str, Any]] = []
     for inspection in diagnostic.group_index:
         key = (inspection.step, inspection.group_id)
@@ -477,6 +512,10 @@ def _group_rows(
                 item_map.get(record.completion_id),
                 include_samples=include_samples,
                 tolerance=tolerance,
+                completion_displays=completion_displays,
+                auxiliary_displays=auxiliary_displays,
+                action_displays=action_displays,
+                error_displays=error_displays,
             )
             for record in group_records[: limits.max_candidates_per_group]
         ]
@@ -521,24 +560,22 @@ def _group_rows(
             severity, rank = "review", 1
         else:
             severity, rank = "normal", 0
-        labels = [
-            sanitize_label(label)
-            for label, spec in case_labels.items()
-            if _case_spec_matches(spec, inspection.step, inspection.group_id)
-        ]
-        matched_labels.update(
+        matching_labels = [
             label
             for label, spec in case_labels.items()
             if _case_spec_matches(spec, inspection.step, inspection.group_id)
-        )
+        ]
+        labels = [case_displays[label] for label in matching_labels]
+        for label in matching_labels:
+            matched_targets[label].add(key)
         shown_lines, total_lines = _bounded_lines(
             inspection.source_lines, min(40, limits.max_candidates_per_group)
         )
         candidates.append(
             {
                 "step": inspection.step,
-                "group_id": sanitize_label(inspection.group_id, max_chars=200),
-                "prompt_ids": [sanitize_label(value) for value in inspection.prompt_ids[:20]],
+                "group_id": group_displays[inspection.group_id],
+                "prompt_ids": [prompt_displays[value] for value in inspection.prompt_ids[:20]],
                 "observed_records": inspection.observed_records,
                 "declared_group_size": inspection.declared_group_size,
                 "mean_total_reward": inspection.mean_total_reward,
@@ -579,8 +616,22 @@ def _group_rows(
                 "candidates_truncated": inspection.observed_records > len(detail_candidates),
             }
         )
-    # Explicitly labeled cases are always retained; remaining capacity is filled
-    # by anomaly severity, all-wrong signal, then absolute advantage.
+    ambiguous = sorted(label for label, targets in matched_targets.items() if len(targets) > 1)
+    if ambiguous:
+        raise ValueError(
+            f"Ambiguous --case-label values match more than one group in this experiment: "
+            f"{ambiguous}. Use step:GROUP and, across experiments, --case-experiment "
+            "LABEL=EXPERIMENT; no report was written."
+        )
+    required = len({target for targets in matched_targets.values() for target in targets})
+    if required > limits.max_detail_groups:
+        raise ValueError(
+            f"Requested --case-label targets require at least {required} distinct group "
+            f"details, but --max-detail-groups is {limits.max_detail_groups}. Increase "
+            f"--max-detail-groups to at least {required}; no report was written."
+        )
+    # All requested cases are retained once the capacity gate passes. Remaining
+    # capacity is filled by severity, all-wrong signal, then absolute advantage.
     labeled = [group for group in candidates if group["case_labels"]]
     remaining = sorted(
         (group for group in candidates if not group["case_labels"]),
@@ -601,7 +652,7 @@ def _group_rows(
     for index, group in enumerate(selected):
         group["key"] = f"g{index}"
         group.pop("severity_rank", None)
-    return selected, matched_labels
+    return selected, dict(matched_targets)
 
 
 def _case_spec_matches(spec: str, step: int, group_id: str) -> bool:
@@ -709,10 +760,21 @@ def _audit_summary(audit: Any) -> dict[str, Any]:
     payload = audit.to_dict()
     for key in ("groups", "quality"):
         payload.pop(key, None)
+    if isinstance(payload.get("reason"), str):
+        payload["reason"] = sanitize_text(payload["reason"], max_chars=700)
+    if isinstance(payload.get("source_file"), str):
+        payload["source_file"] = sanitize_label(payload["source_file"])
+    config = payload.get("config")
+    if isinstance(config, dict) and isinstance(config.get("config_source"), str):
+        config["config_source"] = sanitize_label(config["config_source"])
     return payload
 
 
-def _behavior(diagnostic: Any) -> dict[str, Any]:
+def _behavior(
+    diagnostic: Any,
+    action_displays: Mapping[str, str],
+    error_displays: Mapping[str, str],
+) -> dict[str, Any]:
     gap = diagnostic.reward_success_gap.to_dict()
     drift = diagnostic.drift.to_dict()
     for key in (
@@ -721,8 +783,16 @@ def _behavior(diagnostic: Any) -> dict[str, Any]:
         "error_tag_trends",
         "drifted_error_tags",
     ):
+        displays = (
+            action_displays if key in {"action_trends", "drifted_actions"} else error_displays
+        )
         drift[key] = [
-            {**row, "name": sanitize_label(row.get("name", ""), max_chars=100)}
+            {
+                **row,
+                "name": displays.get(
+                    str(row.get("name", "")), sanitize_label(row.get("name", ""), max_chars=100)
+                ),
+            }
             for row in drift.get(key, [])
         ]
     telemetry = diagnostic.training_telemetry.to_dict()
@@ -790,8 +860,11 @@ def _build_experiment(
     defaults: Mapping[str, Any],
     include_samples: bool,
     case_labels: Mapping[str, str],
+    case_displays: Mapping[str, str],
+    case_experiments: Mapping[str, str],
+    display_label: str,
     limits: WorkbenchLimits,
-) -> tuple[dict[str, Any], set[str]]:
+) -> tuple[dict[str, Any], dict[str, set[tuple[int, str]]]]:
     if not experiment.records:
         raise ValueError(f"Experiment {experiment.label!r} has no records.")
     normalization = validate_normalization(experiment.normalization)
@@ -814,6 +887,25 @@ def _build_experiment(
     )
     diagnostic = analyze_rollouts(experiment.records, diagnostic_config)
     audit = audit_logged_advantages(experiment.records, audit_config)
+    group_displays = sanitize_identifier_map(
+        {record.group_id for record in experiment.records}, max_chars=200
+    )
+    prompt_displays = sanitize_identifier_map(
+        {record.prompt_id for record in experiment.records}, max_chars=100
+    )
+    completion_displays = sanitize_identifier_map(
+        {record.completion_id for record in experiment.records}, max_chars=100
+    )
+    auxiliary_displays = sanitize_identifier_map(
+        {name for record in experiment.records for name in record.aux_rewards},
+        max_chars=100,
+    )
+    action_displays = sanitize_identifier_map(
+        {record.action_type for record in experiment.records}, max_chars=80
+    )
+    error_displays = sanitize_identifier_map(
+        {record.error_tag for record in experiment.records}, max_chars=80
+    )
     provenance = _provenance_summary(experiment.conversion_provenance)
     audit_items_by_step: dict[int, list[dict[str, Any]]] = defaultdict(list)
     all_recomputed: list[float] = []
@@ -824,14 +916,26 @@ def _build_experiment(
             all_recomputed.append(item.recomputed_advantage)
     histogram = _histogram(all_recomputed, limits.histogram_bins)
     step_ids = [metric.step for metric in diagnostic.step_metrics]
-    groups, matched_labels = _group_rows(
+    active_cases = {
+        label: spec
+        for label, spec in case_labels.items()
+        if case_experiments.get(label) in (None, experiment.label)
+    }
+    groups, matched_targets = _group_rows(
         experiment.records,
         diagnostic,
         audit,
-        case_labels,
+        active_cases,
+        case_displays,
         include_samples=include_samples,
         tolerance=tolerance,
         limits=limits,
+        group_displays=group_displays,
+        prompt_displays=prompt_displays,
+        completion_displays=completion_displays,
+        auxiliary_displays=auxiliary_displays,
+        action_displays=action_displays,
+        error_displays=error_displays,
     )
     group_stats = diagnostic.group_stats
     step_rows = _step_rows(
@@ -840,6 +944,8 @@ def _build_experiment(
         audit_items_by_step,
         diagnostic_config,
         diagnostic_config.std_tol,
+        action_displays,
+        error_displays,
     )
     task_values = [
         record.task_reward for record in experiment.records if record.task_reward is not None
@@ -865,7 +971,7 @@ def _build_experiment(
         if step_rows and step_rows[-1]["group_stats"] is not None
         else None
     )
-    label = sanitize_label(experiment.label)
+    label = display_label
     source_name = sanitize_label(experiment.source_name or f"experiment-{index + 1}.jsonl")
     experiment_id = f"e{index}"
     payload = {
@@ -958,13 +1064,13 @@ def _build_experiment(
             "quality": {
                 **diagnostic.data_quality.to_dict(),
                 "cross_step_group_ids": [
-                    sanitize_label(value, max_chars=160)
+                    group_displays.get(str(value), sanitize_label(value, max_chars=160))
                     for value in diagnostic.data_quality.cross_step_group_ids
                 ],
             },
             "issues": _quality_issues(diagnostic, limits),
         },
-        "behavior": _behavior(diagnostic),
+        "behavior": _behavior(diagnostic, action_displays, error_displays),
         "warnings": _diagnostic_warnings(diagnostic),
         "groups_total": len(diagnostic.group_index),
         "groups": groups,
@@ -978,7 +1084,7 @@ def _build_experiment(
         "candidate_rows_total": sum(group["candidates_total"] for group in groups),
         "candidate_rows_displayed": sum(group["candidates_displayed"] for group in groups),
     }
-    return payload, matched_labels
+    return payload, matched_targets
 
 
 def _formula(normalization: str, ddof: int, eps: float) -> str:
@@ -1196,13 +1302,23 @@ def _comparisons(experiments: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     }
 
 
-def _policy_safe_side(value: Any) -> dict[str, Any] | None:
+def _policy_safe_side(
+    value: Any,
+    action_displays: Mapping[str, str],
+    error_displays: Mapping[str, str],
+) -> dict[str, Any] | None:
     if not isinstance(value, Mapping):
         return None
     return {
         "correct": value.get("correct") if isinstance(value.get("correct"), bool) else None,
-        "action": sanitize_label(value.get("action", "unknown"), max_chars=80),
-        "error": sanitize_label(value.get("error", "unknown"), max_chars=100),
+        "action": action_displays.get(
+            str(value.get("action", "unknown")),
+            sanitize_label(value.get("action", "unknown"), max_chars=80),
+        ),
+        "error": error_displays.get(
+            str(value.get("error", "unknown")),
+            sanitize_label(value.get("error", "unknown"), max_chars=100),
+        ),
         "explanation": (
             sanitize_text(value.get("explanation"), max_chars=300)
             if value.get("explanation") is not None
@@ -1253,11 +1369,36 @@ def _policy_comparison(
             "both_wrong",
         )
     }
-    actions = [
-        sanitize_label(value, max_chars=80)
-        for value in transitions.get("actions", [])
-        if isinstance(value, str)
-    ]
+    transition_actions = transitions.get("actions", [])
+    if not isinstance(transition_actions, list):
+        raise ValueError("Policy action_transition_matrix.actions must be a list.")
+    raw_actions = [value for value in transition_actions if isinstance(value, str)]
+    transition_action_count = len(raw_actions)
+    raw_errors: list[str] = []
+    for field in ("loss_breakdown", "gain_breakdown"):
+        rows = report.get(field)
+        if isinstance(rows, list):
+            for entry in rows[:100]:
+                if isinstance(entry, Mapping):
+                    if isinstance(entry.get("action"), str):
+                        raw_actions.append(entry["action"])
+                    if isinstance(entry.get("error"), str):
+                        raw_errors.append(entry["error"])
+    raw_samples = report.get("representative_samples", [])
+    if isinstance(raw_samples, list):
+        for entry in raw_samples[: limits.max_policy_samples]:
+            if not isinstance(entry, Mapping):
+                continue
+            for side in ("baseline", "candidate"):
+                item = entry.get(side)
+                if isinstance(item, Mapping):
+                    if isinstance(item.get("action"), str):
+                        raw_actions.append(item["action"])
+                    if isinstance(item.get("error"), str):
+                        raw_errors.append(item["error"])
+    action_displays = sanitize_identifier_map(raw_actions, max_chars=80)
+    error_displays = sanitize_identifier_map(raw_errors, max_chars=100)
+    actions = [action_displays[value] for value in raw_actions[:transition_action_count]]
     matrix = []
     raw_matrix = transitions.get("matrix", [])
     if isinstance(raw_matrix, list):
@@ -1279,12 +1420,20 @@ def _policy_comparison(
                     elif entry.get(key) is None:
                         item[key] = None
                     else:
-                        item[key] = sanitize_label(entry.get(key), max_chars=240)
+                        if key == "action":
+                            item[key] = action_displays.get(
+                                str(entry.get(key)), sanitize_label(entry.get(key), max_chars=240)
+                            )
+                        elif key == "error":
+                            item[key] = error_displays.get(
+                                str(entry.get(key)), sanitize_label(entry.get(key), max_chars=240)
+                            )
+                        else:
+                            item[key] = sanitize_label(entry.get(key), max_chars=240)
                 result.append(item)
         return result
 
     samples: list[dict[str, Any]] = []
-    raw_samples = report.get("representative_samples", [])
     if include_samples and isinstance(raw_samples, list):
         for entry in raw_samples[: limits.max_policy_samples]:
             if not isinstance(entry, Mapping):
@@ -1297,8 +1446,12 @@ def _policy_comparison(
                     "item_id": sanitize_label(entry.get("item_id", "")),
                     "scenario_id": sanitize_label(entry.get("scenario_id", "")),
                     "group": sanitize_label(entry.get("group", "")),
-                    "baseline": _policy_safe_side(entry.get("baseline")),
-                    "candidate": _policy_safe_side(entry.get("candidate")),
+                    "baseline": _policy_safe_side(
+                        entry.get("baseline"), action_displays, error_displays
+                    ),
+                    "candidate": _policy_safe_side(
+                        entry.get("candidate"), action_displays, error_displays
+                    ),
                 }
             )
     interpretation = report.get("interpretation")
@@ -1383,7 +1536,7 @@ def _policy_comparison(
         "loss_breakdown": breakdown(report.get("loss_breakdown")),
         "gain_breakdown": breakdown(report.get("gain_breakdown")),
         "loss_action_counts": {
-            sanitize_label(key): int(value)
+            action_displays.get(str(key), sanitize_label(key)): int(value)
             for key, value in (report.get("loss_action_counts") or {}).items()
             if isinstance(value, int) and not isinstance(value, bool)
         },
@@ -1417,6 +1570,7 @@ def build_workbench_data(
     include_samples: bool = False,
     sample_experiments: Sequence[str] | None = None,
     case_labels: Mapping[str, str] | None = None,
+    case_experiments: Mapping[str, str] | None = None,
     policy_report: Mapping[str, Any] | None = None,
     policy_source_name: str | None = None,
     limits: WorkbenchLimits | None = None,
@@ -1429,6 +1583,8 @@ def build_workbench_data(
         raise ValueError("At least one rollout experiment is required.")
     limits = WorkbenchLimits() if limits is None else limits
     labels = [experiment.label for experiment in experiments]
+    if any(not isinstance(label, str) or not label.strip() for label in labels):
+        raise ValueError("Experiment labels must be non-empty strings.")
     if len(set(labels)) != len(labels):
         raise ValueError("Experiment labels must be unique.")
     selected_samples = set(sample_experiments or [])
@@ -1438,11 +1594,24 @@ def build_workbench_data(
     if selected_samples:
         include_samples = True
     case_labels = dict(case_labels or {})
+    case_experiments = dict(case_experiments or {})
+    unknown_case_scopes = set(case_experiments) - set(case_labels)
+    if unknown_case_scopes:
+        raise ValueError(
+            f"Case experiment scopes refer to unknown case labels: {sorted(unknown_case_scopes)}."
+        )
+    for label, experiment_label in case_experiments.items():
+        if experiment_label not in labels:
+            raise ValueError(
+                f"Case {label!r} is scoped to unknown experiment {experiment_label!r}."
+            )
     for label, spec in case_labels.items():
         if not isinstance(label, str) or not label.strip():
             raise ValueError("Case label names must be non-empty strings.")
         if not isinstance(spec, str) or not spec:
             raise ValueError("Case label specs must be non-empty group identifiers.")
+    display_labels = sanitize_identifier_map(labels, max_chars=100)
+    case_displays = sanitize_identifier_map(case_labels.keys(), max_chars=100)
     defaults = {
         "eps": eps,
         "std_ddof": std_ddof,
@@ -1450,7 +1619,7 @@ def build_workbench_data(
         "config_source": config_source,
     }
     payloads: list[dict[str, Any]] = []
-    matched_labels: set[str] = set()
+    requested_targets: dict[str, set[tuple[int, int, str]]] = defaultdict(set)
     for index, experiment in enumerate(experiments):
         use_samples = include_samples and (
             not selected_samples or experiment.label in selected_samples
@@ -1461,13 +1630,38 @@ def build_workbench_data(
             defaults=defaults,
             include_samples=use_samples,
             case_labels=case_labels,
+            case_displays=case_displays,
+            case_experiments=case_experiments,
+            display_label=display_labels[experiment.label],
             limits=limits,
         )
         payloads.append(payload)
-        matched_labels.update(matched)
-    missing_labels = sorted(set(case_labels) - matched_labels)
+        for label, targets in matched.items():
+            requested_targets[label].update((index, step, group) for step, group in targets)
+    missing_labels = sorted(set(case_labels) - set(requested_targets))
     if missing_labels:
         raise ValueError(f"Case labels did not match any reliable group: {missing_labels}.")
+    ambiguous_labels = sorted(
+        label for label, targets in requested_targets.items() if len(targets) > 1
+    )
+    if ambiguous_labels:
+        raise ValueError(
+            f"Ambiguous --case-label values match groups in more than one experiment: "
+            f"{ambiguous_labels}. Use --case-experiment LABEL=EXPERIMENT (and step:GROUP) "
+            "to select one target; no report was written."
+        )
+    requested_group_keys = {target for targets in requested_targets.values() for target in targets}
+    embedded_requested_groups = sum(
+        1 for payload in payloads for group in payload["groups"] if group["case_labels"]
+    )
+    case_selection = {
+        "requested_labels": len(case_labels),
+        "matched_labels": len(requested_targets),
+        "requested_distinct_groups": len(requested_group_keys),
+        "embedded_distinct_groups": embedded_requested_groups,
+        "truncated_distinct_groups": len(requested_group_keys) - embedded_requested_groups,
+        "detail_capacity_per_experiment": limits.max_detail_groups,
+    }
     timestamp = generated_at or datetime.now(UTC).isoformat(timespec="seconds")
     import verirl
 
@@ -1486,15 +1680,16 @@ def build_workbench_data(
         "privacy": {
             "include_samples": include_samples,
             "sample_experiments": (
-                [sanitize_label(label) for label in sorted(selected_samples)]
+                [display_labels[label] for label in sorted(selected_samples)]
                 if selected_samples
-                else ([sanitize_label(label) for label in labels] if include_samples else [])
+                else ([display_labels[label] for label in labels] if include_samples else [])
             ),
             "default_policy": "Full prompts, raw responses, absolute paths, and non-allowlisted metadata are not embedded. Explicit samples are bounded and lightly redacted before embedding.",
             "sampling_note": "Sanitization is best-effort pattern redaction, not a guarantee that free-form text contains no sensitive information. Review before sharing.",
             "html_serialization": "All log text is JSON-embedded with HTML-significant characters escaped and rendered through DOM textContent/SVG text nodes.",
         },
         "limits": limits.to_dict(),
+        "case_selection": case_selection,
         "experiments": payloads,
         "comparison": _comparisons(payloads),
         "policy_comparison": _policy_comparison(
@@ -1509,4 +1704,4 @@ def build_workbench_data(
             "synthetic_marking": "Each experiment and the policy artifact is marked from its declared metadata; synthetic examples are never presented as real training runs.",
         },
     }
-    return data
+    return _sanitize_nested(data)

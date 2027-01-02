@@ -21,6 +21,8 @@ import numpy as np
 
 from verirl.data.tool_use_v2 import compute_split_digest
 from verirl.diagnostics import analyze_rollouts
+from verirl.numerics import atomic_write_text
+from verirl.path_safety import PathEntries, ensure_safe_output_paths
 from verirl.schema import load_rollouts
 from verirl.verifiers.base import TaskExample
 from verirl.verifiers.evaluation import PredictionRecord
@@ -655,9 +657,7 @@ def compare_runs(
         count = seen_names.get(base_label, 0)
         seen_names[base_label] = count + 1
         if count > 0 and explicit is None:
-            entry = RunComparisonEntry(
-                **{**entry.to_dict(), "name": f"{base_label}_{count + 1}"}
-            )
+            entry = RunComparisonEntry(**{**entry.to_dict(), "name": f"{base_label}_{count + 1}"})
         entries.append(entry)
         in_domain_maps.append(in_map)
         ood_maps.append(ood_map)
@@ -802,17 +802,16 @@ def write_compare_report(
     *,
     md_path: str | Path | None = None,
     json_path: str | Path | None = None,
+    protected_inputs: PathEntries | None = None,
 ) -> str:
     """Render Markdown comparison report and optionally save Markdown and/or JSON files."""
     markdown = render_compare_markdown(report)
+    ensure_safe_output_paths(protected_inputs, {"--out": md_path, "--json": json_path})
+    json_text = report.to_json(indent=2) + "\n"
     if md_path is not None:
-        target = Path(md_path)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(markdown, encoding="utf-8", newline="\n")
+        atomic_write_text(md_path, markdown)
     if json_path is not None:
-        target = Path(json_path)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(report.to_json(indent=2) + "\n", encoding="utf-8", newline="\n")
+        atomic_write_text(json_path, json_text)
     return markdown
 
 
@@ -877,13 +876,9 @@ def validate_predictions_against_tasks(
     pred_map: dict[str, PredictionRecord] = {}
     for pred in predictions:
         if pred.prompt_id in pred_map:
-            raise ValueError(
-                f"[{label}] Duplicate prompt_id {pred.prompt_id!r} in predictions."
-            )
+            raise ValueError(f"[{label}] Duplicate prompt_id {pred.prompt_id!r} in predictions.")
         if pred.prompt_id not in task_map:
-            raise ValueError(
-                f"[{label}] Prediction contains unknown prompt_id {pred.prompt_id!r}."
-            )
+            raise ValueError(f"[{label}] Prediction contains unknown prompt_id {pred.prompt_id!r}.")
         ex = task_map[pred.prompt_id]
         meta = pred.metadata
         if require_content_fingerprint:
@@ -907,12 +902,11 @@ def validate_predictions_against_tasks(
                 f"[{label}] Content mismatch for prompt_id {pred.prompt_id!r}: "
                 f"expected_action differs."
             )
-        if "prompt_fingerprint" in meta and str(meta["prompt_fingerprint"]) != fingerprints[
-            pred.prompt_id
-        ]:
-            raise ValueError(
-                f"[{label}] Fingerprint mismatch for prompt_id {pred.prompt_id!r}."
-            )
+        if (
+            "prompt_fingerprint" in meta
+            and str(meta["prompt_fingerprint"]) != fingerprints[pred.prompt_id]
+        ):
+            raise ValueError(f"[{label}] Fingerprint mismatch for prompt_id {pred.prompt_id!r}.")
         pred_map[pred.prompt_id] = pred
 
     missing = sorted(set(task_map) - set(pred_map))
@@ -1113,9 +1107,7 @@ def compute_v2_multiseed_paired_analysis(
                 raise KeyError(
                     f"Missing predictions for arm {arm!r}, seed {seed} on split {split_name}."
                 )
-            rec_dig = (
-                recorded_digests.get((arm, seed)) if recorded_digests is not None else None
-            )
+            rec_dig = recorded_digests.get((arm, seed)) if recorded_digests is not None else None
             pred_map = validate_predictions_against_tasks(
                 tasks,
                 arm_seed_predictions[arm][seed],
@@ -1301,10 +1293,7 @@ def compute_v2_multiseed_paired_analysis(
             )
 
     per_prompt_outcomes: dict[str, dict[str, dict[str, bool]]] = {
-        arm: {
-            str(seed): dict(eval_cache[(arm, seed)]["prompt_success"])
-            for seed in seeds
-        }
+        arm: {str(seed): dict(eval_cache[(arm, seed)]["prompt_success"]) for seed in seeds}
         for arm in arm_order
     }
 
@@ -1494,7 +1483,7 @@ def compute_v2_1_extended_multiseed_stats(
             ),
             "small_k_hierarchical_caveat": (
                 f"With K={k_seeds} training seeds, hierarchical seed resampling draws from "
-                f"{k_seeds ** k_seeds} ordered seed tuples "
+                f"{k_seeds**k_seeds} ordered seed tuples "
                 f"({math.comb(2 * k_seeds - 1, k_seeds)} unique unordered multisets); "
                 "interpret hierarchical CIs alongside raw per-seed outcomes and "
                 "between-seed spread."

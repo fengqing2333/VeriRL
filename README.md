@@ -1,12 +1,39 @@
 # VeriRL
 
-**Current release** `v5.2.0` · [V5.2 Workbench Guide](docs/V5_2_WORKBENCH_GUIDE.md) · [V5.2 Acceptance](docs/V5_2_ACCEPTANCE.md) · [V5.1.1 Acceptance](docs/V5_1_1_ACCEPTANCE.md) · [V5.1 Guide](docs/V5_1_TRL_GUIDE.md) · [V5.1 Validation](docs/V5_1_VALIDATION.md) · [V5.1 Acceptance](docs/V5_1_ACCEPTANCE.md) · [V5.0 Guide](docs/V5_trl_GUIDE.md) · [V4.5 Guide](docs/V4_5_GUIDE.md) · [V4.5 Acceptance](docs/V4_5_ACCEPTANCE.md) · [v4.0 Research Report](docs/EXPERIMENTS_V4.md) · [v4.3 Pre-Registered Protocol](docs/V4_PROTOCOL.md) · [v4 Proposal (中文)](docs/ROADMAP_V4.md) · [v3.0 Report](docs/EXPERIMENTS_V3.md) · [v3.2 Protocol](docs/V3_PROTOCOL.md) · [v2.1 Report](docs/EXPERIMENTS_V2_1.md) · [v2.0 Report](docs/EXPERIMENTS_V2.md) · [v1.0 Report](docs/EXPERIMENTS.md)
+**Current release** `v5.2.1` · [V5.2.1 Reliability Acceptance](docs/V5_2_1_ACCEPTANCE.md) · [V5.2 Workbench Guide](docs/V5_2_WORKBENCH_GUIDE.md) · [V5.2 Acceptance](docs/V5_2_ACCEPTANCE.md) · [V5.1.1 Acceptance](docs/V5_1_1_ACCEPTANCE.md) · [V5.1 Guide](docs/V5_1_TRL_GUIDE.md) · [V5.1 Validation](docs/V5_1_VALIDATION.md) · [V5.1 Acceptance](docs/V5_1_ACCEPTANCE.md) · [V5.0 Guide](docs/V5_trl_GUIDE.md) · [V4.5 Guide](docs/V4_5_GUIDE.md) · [V4.5 Acceptance](docs/V4_5_ACCEPTANCE.md) · [v4.0 Research Report](docs/EXPERIMENTS_V4.md) · [v4.3 Pre-Registered Protocol](docs/V4_PROTOCOL.md) · [v4 Proposal (中文)](docs/ROADMAP_V4.md) · [v3.0 Report](docs/EXPERIMENTS_V3.md) · [v3.2 Protocol](docs/V3_PROTOCOL.md) · [v2.1 Report](docs/EXPERIMENTS_V2_1.md) · [v2.0 Report](docs/EXPERIMENTS_V2.md) · [v1.0 Report](docs/EXPERIMENTS.md)
 
 **Framework-agnostic RLVR Reward Hacking Diagnostics, Pluggable Verifier/Evaluator Auditing, and Transparent Single-GPU PyTorch Post-Training.**
 
 **VeriRL** is a lightweight, white-box toolkit for **Reinforcement Learning with Verifiable Rewards (RLVR)** — designed to run diagnostics and verifier audits on **pure CPU** (zero GPU/PyTorch required) and full **SFT / Online DPO / GRPO / Dr.GRPO / Correctness-Aware GRPO** post-training on a single consumer **12 GB GPU (RTX 4070)**.
 
-## What's New in V5.2.0
+## What's New in V5.2.1
+
+- **Your original logs cannot become report destinations.** All writing
+  commands and public exporters now share a fail-closed path preflight across
+  rollouts, conversion/policy reports, tasks, predictions, mappings and native
+  provenance. It detects input/output and output/output aliases including
+  relative paths, case/separator variants, dot segments and hard links before
+  any write. A conflict exits nonzero, identifies the options and preserves
+  the input and pre-existing targets byte-for-byte.
+- **Privacy is the default for every path spelling.** Windows paths with
+  forward or back slashes, UNC/POSIX/home forms and paths containing spaces or
+  Chinese are redacted throughout labels, error text, samples, policy views,
+  backend JSON and embedded HTML. Redaction collisions receive deterministic
+  report-internal suffixes: two private group IDs cannot merge into one
+  indistinguishable group, and normal public IDs remain unchanged.
+- **Named cases are never silently dropped.** Requesting more different
+  groups than `--max-detail-groups` now fails with the minimum capacity.
+  Multiple labels on one group count once; ambiguous matches are refused.
+  `--case-experiment` scopes a label when the same group ID occurs in multiple
+  experiments. The backend exposes requested/matched/embedded/truncated
+  counts separately, while aggregate statistics still cover every row.
+
+The V5.2.1 release retains [V5.2](examples/v5_2_real_workbench.html) examples
+as historical artifacts. See the [explicit review script](scripts/review_v5_2_1.py),
+[reliability acceptance](docs/V5_2_1_ACCEPTANCE.md), and the updated
+[workbench guide](docs/V5_2_WORKBENCH_GUIDE.md).
+
+### V5.2.0 capabilities (retained)
 
 - **Use it as a standalone offline workbench**: `verirl visualize` turns
   canonical rollout logs into **one shareable HTML file** with no server, CDN,

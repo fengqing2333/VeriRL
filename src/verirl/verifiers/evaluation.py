@@ -9,6 +9,8 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
+from verirl.numerics import atomic_write_text
+from verirl.path_safety import PathEntries, ensure_safe_output_paths
 from verirl.schema import RolloutRecord, RolloutValidationError
 from verirl.verifiers.base import (
     EvalResult,
@@ -345,10 +347,7 @@ def evaluate_predictions(
             cf_pairs += 1
             c_res = clean_list[idx]
             p_res = perturbed_list[idx]
-            if (
-                c_res.predicted_action != p_res.predicted_action
-                or c_res.success != p_res.success
-            ):
+            if c_res.predicted_action != p_res.predicted_action or c_res.success != p_res.success:
                 cf_flips += 1
 
     per_step_summary: list[dict[str, Any]] = []
@@ -591,15 +590,14 @@ def write_eval_report(
     *,
     md_path: str | Path | None = None,
     json_path: str | Path | None = None,
+    protected_inputs: PathEntries | None = None,
 ) -> str:
     """Render Markdown evaluation report and optionally save Markdown and/or JSON files."""
     markdown = render_eval_markdown(summary)
+    ensure_safe_output_paths(protected_inputs, {"--out-report": md_path, "--json": json_path})
+    json_text = summary.to_json(indent=2)
     if md_path is not None:
-        target = Path(md_path)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(markdown, encoding="utf-8", newline="\n")
+        atomic_write_text(md_path, markdown)
     if json_path is not None:
-        target = Path(json_path)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(summary.to_json(indent=2), encoding="utf-8", newline="\n")
+        atomic_write_text(json_path, json_text)
     return markdown

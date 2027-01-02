@@ -106,7 +106,8 @@ HTML is the output of this seven-experiment command with explicit A samples.
 | `--eps`, `--std-ddof`, `--tolerance` | Shared audit/diagnostic settings passed to the V5.1.1 implementation. |
 | `--conversion-report LABEL=PATH` | Show only allowlisted provenance/integrity fields from a conversion report. |
 | `--policy-report PATH` | Show observed V4 policy comparison JSON; omit and the view states its missing-data reason. |
-| `--case-label NAME=GROUP_OR_STEP:GROUP` | Attach a display label to an exact group. Labeled cases are retained even when detail is capped. |
+| `--case-label NAME=GROUP_OR_STEP:GROUP` | Attach a display label to an exact group. All requested groups must fit within `--max-detail-groups`; otherwise export fails with the required minimum. Multiple labels on one group count as one target. |
+| `--case-experiment CASE_LABEL=EXPERIMENT_LABEL` | Scope one case label to one experiment. Required when the same unscoped spec matches groups in more than one experiment. |
 | `--sample-experiment LABEL` | Explicitly embed sanitized samples for this one experiment; repeatable and implies explicit sampling. |
 | `--include-samples` | Explicitly embed bounded sanitized samples for all experiments. |
 | `--max-detail-groups`, `--max-candidates-per-group` | Override explicit detail bounds. |
@@ -116,7 +117,13 @@ HTML is the output of this seven-experiment command with explicit A samples.
 The emitter is fail-closed: invalid/non-finite settings, unreadable or invalid
 canonical logs, duplicate labels, unknown overrides, malformed policy JSON,
 and a requested case label that matches no reliable group exit nonzero before
-writing the HTML.
+writing the HTML. A label matching more than one group within an experiment,
+or across experiments without `--case-experiment`, is ambiguous and refused.
+`build_workbench_data(..., case_experiments={...})` provides the same scope
+through the Python API. `case_selection` reports requested labels, matched
+labels, distinct requested groups, embedded groups and truncated groups
+separately; successful named-case exports have zero truncated requested
+groups.
 
 ## 3. Python API
 
@@ -230,7 +237,17 @@ comparison.
 
 - Prompt and completion strings are **not embedded**.
 - Full local paths are redacted in labels/source names; source names are
-  basename-only where present.
+  basename-only where present. Path recognition includes Windows drive paths
+  with either slash, UNC, POSIX, home, and URL forms, spaces and non-ASCII
+  components. Free-text matching is deliberately conservative around an
+  ambiguous trailing filename boundary; it is best-effort, not an anonymity
+  proof.
+- Every exported key and value receives a final privacy sweep in addition to
+  field-specific allowlists. Metadata not on an allowlist is never copied.
+- Distinct raw IDs that redact to the same label receive deterministic
+  `[id N]` suffixes. This applies to group, prompt, candidate, experiment,
+  case, reward-component, action/error and policy-category identifiers, so
+  filtering, case shortcuts and exact group detail do not collide.
 - Only allowlisted metadata/native-source fields are copied. Arbitrary
   metadata dictionaries are not exported.
 - Conversion reports contribute only count/digest status and check names;
@@ -242,7 +259,8 @@ comparison.
 `--include-samples` or `--sample-experiment LABEL` is an explicit opt-in.
 Text is normalized, bounded to 800 characters per field by default, and
 lightly redacted for private-key blocks, bearer tokens/common secret prefixes,
-URLs, Windows/UNC/POSIX absolute paths, emails, long hex identifiers, and
+URLs, Windows (either slash)/UNC/POSIX absolute paths including spaces and
+non-ASCII text, emails, long hex identifiers, and
 Chinese mobile-number patterns. Redaction is best-effort, not a guarantee that
 arbitrary free-form text cannot contain sensitive material. Review reports
 before sharing. The report itself says this.
@@ -280,7 +298,23 @@ Defaults:
 The group table and per-step tables paginate embedded rows. Rewards and chart
 tables render one page at a time. Every capped list exposes a visible
 `displayed`/`total`/`truncated` or bound note. Aggregate statistics are never
-silently truncated.
+silently truncated. Named-case capacity is checked before export: requested
+distinct target groups must fit the per-experiment group bound. Failure leaves
+no HTML or JSON artifact. Candidate/sample bounds never alter aggregate
+statistics.
+
+## 8.1 Output and input protection
+
+`visualize`, `diagnose`, `audit-advantages`, `convert`, `eval`, both `compare`
+modes and the report exporters validate all destination paths before the
+first write. Existing files are compared by file identity (including hard
+links); new targets are compared after resolving their parent, name and
+case. Relative aliases, forward/back slash variants and dot segments are
+covered. A destination that aliases any read-side input, or two destinations
+that alias each other, produces a nonzero exit naming the conflicting options;
+the input and existing targets remain byte-identical. A distinct pre-existing
+output may still be replaced atomically. Symbolic-link destinations and
+destination directories are refused rather than interpreted ambiguously.
 
 ## 9. Browser verification
 

@@ -3,7 +3,7 @@ from verirl.cli import build_parser, main
 
 
 def test_version_string() -> None:
-    assert __version__ == "5.2.0"
+    assert __version__ == "5.2.1"
 
 
 def test_cli_help_path_and_subcommands() -> None:
