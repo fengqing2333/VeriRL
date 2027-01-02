@@ -109,6 +109,137 @@ def _discover_provenance(input_path: str | Path, explicit: str | Path | None) ->
     return None
 
 
+def _file_sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for block in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def _verify_native_content(
+    input_path: str | Path,
+    rows: Sequence[Mapping[str, Any]],
+    payload: Mapping[str, Any],
+    *,
+    source_name: str,
+) -> dict[str, Any]:
+    """Compare the supplied artifact with counts/digests declared by its manifest.
+
+    A manifest may describe an exported JSONL or raw parquet files.  Only the
+    artifact actually supplied is hashed.  Absence of expectations remains
+    unknown; a declared mismatch is never relabeled as verified.
+    """
+    path = Path(input_path)
+    is_jsonl = path.is_file() and path.suffix.lower() in {".jsonl", ".ndjson"}
+    export = payload.get("export")
+    checks: list[dict[str, Any]] = []
+    expected_records: int | None = None
+    observed_digest: str | None = None
+    expected_digest: str | None = None
+    expected_files: dict[str, str] | None = None
+    observed_files: dict[str, str] | None = None
+
+    if isinstance(export, Mapping):
+        if "exported_rows" in export and export["exported_rows"] is not None:
+            expected_records = require_integer(
+                export["exported_rows"], "export.exported_rows", minimum=0
+            )
+            checks.append(
+                {
+                    "check": "record_count",
+                    "expected": expected_records,
+                    "observed": len(rows),
+                    "matched": len(rows) == expected_records,
+                }
+            )
+        if is_jsonl:
+            digest_value = export.get("exported_jsonl_sha256")
+            if digest_value is not None:
+                if not isinstance(digest_value, str):
+                    raise ValueError(
+                        f"{source_name}: export.exported_jsonl_sha256 must be a string."
+                    )
+                expected_digest = digest_value
+                observed_digest = _file_sha256(path)
+                checks.append(
+                    {
+                        "check": "exported_jsonl_sha256",
+                        "expected": expected_digest,
+                        "observed": observed_digest,
+                        "matched": observed_digest == expected_digest,
+                    }
+                )
+        else:
+            declared_files = export.get("native_files")
+            if declared_files is not None:
+                if not isinstance(declared_files, Mapping):
+                    raise ValueError(
+                        f"{source_name}: export.native_files must be an object."
+                    )
+                for name, digest_value in declared_files.items():
+                    if (
+                        not isinstance(name, str)
+                        or not name
+                        or not isinstance(digest_value, str)
+                    ):
+                        raise ValueError(
+                            f"{source_name}: export.native_files must map file names "
+                            "to SHA-256 strings."
+                        )
+                if declared_files:
+                    expected_files = dict(declared_files)
+                    observed_files = {
+                        file_path.name: _file_sha256(file_path)
+                        for file_path in _parquet_files(path)
+                    }
+                    checks.append(
+                        {
+                            "check": "native_file_set",
+                            "expected": sorted(expected_files),
+                            "observed": sorted(observed_files),
+                            "matched": set(expected_files) == set(observed_files),
+                        }
+                    )
+                    for name in sorted(set(expected_files) & set(observed_files)):
+                        checks.append(
+                            {
+                                "check": f"native_file_sha256:{name}",
+                                "expected": expected_files[name],
+                                "observed": observed_files[name],
+                                "matched": observed_files[name] == expected_files[name],
+                            }
+                        )
+
+    if not checks:
+        return {
+            "schedule_verified": True,
+            "content_complete": None,
+            "integrity_status": "undeclared",
+            "provenance_verified": False,
+            "expected_records": None,
+            "observed_records": len(rows),
+            "observed_digest": None,
+            "expected_digest": None,
+            "content_checks": [],
+        }
+    mismatches = [check for check in checks if not check["matched"]]
+    complete = not mismatches
+    return {
+        "schedule_verified": True,
+        "content_complete": complete,
+        "integrity_status": "matched" if complete else "mismatch",
+        "provenance_verified": complete,
+        "expected_records": expected_records,
+        "observed_records": len(rows),
+        "observed_digest": observed_digest,
+        "expected_digest": expected_digest,
+        "expected_native_files": expected_files,
+        "observed_native_files": observed_files,
+        "content_checks": checks,
+    }
+
+
 def _validate_single_batch_provenance(
     payload: Mapping[str, Any],
     *,
@@ -422,6 +553,7 @@ def convert_trl_native_with_report(
     reward_columns: Sequence[str] | None = None,
     provenance_path: str | Path | None = None,
     sidecar_path: str | Path | None = None,
+    allow_partial_native: bool = False,
 ) -> ConversionResult:
     """Convert native TRL per-completion logs into strict rollout records."""
     if isinstance(num_generations, bool) or not isinstance(num_generations, int):
@@ -448,6 +580,26 @@ def convert_trl_native_with_report(
             requested_num_generations=num_generations,
             source_name=provenance_file.name,
         )
+        integrity = _verify_native_content(
+            input_path,
+            rows,
+            provenance_payload,
+            source_name=provenance_file.name,
+        )
+        provenance_info.update(integrity)
+        if integrity["content_complete"] is False and not allow_partial_native:
+            details = "; ".join(
+                f"{check['check']} expected {check['expected']!r}, "
+                f"observed {check['observed']!r}"
+                for check in integrity["content_checks"]
+                if not check["matched"]
+            )
+            raise ValueError(
+                f"{provenance_file.name}: native content integrity mismatch "
+                f"(expected/observed record count or digest differs): {details}. "
+                "Pass allow_partial_native=True (CLI: --allow-partial-native) only "
+                "for explicitly labeled subset analysis."
+            )
     if task_reward_key not in reward_columns:
         raise ValueError(
             f"Task reward key {task_reward_key!r} is not a native reward column. "
@@ -485,6 +637,21 @@ def convert_trl_native_with_report(
         source_records=len(rows),
         task_reward_key=task_reward_key,
         task_reward_key_source="explicit",
+        provenance=(
+            dict(provenance_info)
+            if provenance_info is not None
+            else {
+                "schedule_verified": False,
+                "content_complete": None,
+                "integrity_status": "no_provenance",
+                "provenance_verified": False,
+                "expected_records": None,
+                "observed_records": len(rows),
+                "observed_digest": None,
+                "expected_digest": None,
+                "content_checks": [],
+            }
+        ),
     )
     report.field_paths.update(
         {
@@ -533,6 +700,23 @@ def convert_trl_native_with_report(
             "does not add native columns or alter trainer arithmetic.",
             field_path="group_id/prompt_id",
         )
+    if provenance_info is not None:
+        if provenance_info["content_complete"] is None:
+            report.warn(
+                "NATIVE_CONTENT_INTEGRITY_UNDECLARED",
+                "The provenance manifest declared no expected exported record count, "
+                "export digest, or native file digests. Only the observed input scope "
+                "is reported; completeness of the original run is unknown.",
+                field_path="provenance.export",
+            )
+        elif provenance_info["content_complete"] is False:
+            report.warn(
+                "NATIVE_CONTENT_INTEGRITY_MISMATCH",
+                "The supplied artifact does not match the count/digest declared by "
+                "provenance. This conversion is explicitly partial: schedule checks "
+                "passed, but content completeness and provenance verification are false.",
+                field_path="provenance.export",
+            )
 
     step_order: list[int] = []
     rows_by_step: dict[int, list[tuple[int, Mapping[str, Any]]]] = {}
@@ -691,6 +875,25 @@ def convert_trl_native_with_report(
                     else _finite_number(advantage, "advantage")
                 )
                 version = trainer_version or row.get("_trainer_version") or "unspecified"
+                schedule_verified = bool(
+                    provenance_info is not None
+                    and provenance_info.get("schedule_verified") is True
+                )
+                content_complete = (
+                    None
+                    if provenance_info is None
+                    else provenance_info.get("content_complete")
+                )
+                if sidecar_row is not None:
+                    advantage_batch_id = (
+                        f"generation_batch_{sidecar_row['generation_batch_index']}"
+                        if schedule_verified
+                        else None
+                    )
+                else:
+                    advantage_batch_id = (
+                        f"native_step_{step}" if schedule_verified else None
+                    )
                 metadata = {
                     "native_trainer": {
                         "name": "trl",
@@ -710,7 +913,28 @@ def convert_trl_native_with_report(
                         "assumed_num_generations": num_generations,
                         "file_level_sharding_supported": False,
                         "require_one_generation_batch_per_logged_step": True,
-                        "provenance_verified": provenance_info is not None,
+                        "schedule_verified": schedule_verified,
+                        "content_complete": content_complete,
+                        "integrity_status": (
+                            "no_provenance"
+                            if provenance_info is None
+                            else provenance_info.get("integrity_status")
+                        ),
+                        "provenance_verified": bool(
+                            schedule_verified and content_complete is True
+                        ),
+                        "advantage_batch_id": advantage_batch_id,
+                        "batch_boundaries_verified": schedule_verified,
+                        "expected_records": (
+                            None
+                            if provenance_info is None
+                            else provenance_info.get("expected_records")
+                        ),
+                        "observed_records": (
+                            len(rows)
+                            if provenance_info is None
+                            else provenance_info.get("observed_records")
+                        ),
                     },
                     "truncation_recorded": truncation_recorded,
                     "completion_tokens_source": token_source,

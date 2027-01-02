@@ -99,6 +99,15 @@ def build_parser() -> argparse.ArgumentParser:
         default=0,
         help="Standard-deviation correction: 0 population or 1 sample (default: 0).",
     )
+    diag_parser.add_argument(
+        "--normalization",
+        choices=["group", "batch", "none"],
+        default="group",
+        help=(
+            "TRL sum_then_normalize scalar mode: group std, verified generation-batch "
+            "std, or no std scaling after group mean subtraction (default: group)."
+        ),
+    )
 
     conv_parser = subparsers.add_parser(
         "convert",
@@ -178,6 +187,15 @@ def build_parser() -> argparse.ArgumentParser:
         help=(
             "Optional JSONL of observed generation-batch group IDs for native TRL rows; "
             "validated one-to-one against prompts, completions, rewards, and advantages."
+        ),
+    )
+    conv_parser.add_argument(
+        "--allow-partial-native",
+        action="store_true",
+        help=(
+            "Allow an explicitly partial native artifact whose rows/hash mismatch "
+            "the provenance manifest; results retain schedule verification but mark "
+            "content completeness and provenance verification false."
         ),
     )
 
@@ -399,6 +417,8 @@ def _cmd_diagnose(args: argparse.Namespace) -> int:
             task_success_threshold=args.task_success_threshold,
             eps=args.eps,
             std_ddof=args.std_ddof,
+            normalization=args.normalization,
+            config_source="cli:diagnose",
         )
         report = analyze_rollouts(records, config=config)
         markdown = write_report(report, md_path=args.out, json_path=args.json_out)
@@ -453,6 +473,7 @@ def _cmd_convert(args: argparse.Namespace) -> int:
                 trainer_version=args.trainer_version,
                 provenance_path=args.native_provenance,
                 sidecar_path=args.group_sidecar,
+                allow_partial_native=args.allow_partial_native,
             )
         else:
             if args.native_provenance is not None or args.group_sidecar is not None:
@@ -506,6 +527,7 @@ def _cmd_audit_advantages(args: argparse.Namespace) -> int:
             std_ddof=args.std_ddof,
             tolerance=args.tolerance,
             normalization=args.normalization,
+            config_source="cli:audit-advantages",
         )
         report = audit_logged_advantages(
             records,

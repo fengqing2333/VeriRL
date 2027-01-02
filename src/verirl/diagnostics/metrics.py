@@ -9,9 +9,13 @@ from typing import Any
 
 import numpy as np
 
+from verirl.diagnostics.advantages import (
+    compute_normalized_advantages,
+    validate_normalization,
+    verified_batch_ids,
+)
 from verirl.numerics import (
     finite_fsum,
-    group_statistics,
     require_ddof,
     require_integer,
     require_nonnegative_finite,
@@ -54,13 +58,14 @@ def compute_group_advantages(
     if ddof == 1 and len(rewards) < 2:
         raise ValueError("Sample standard deviation (ddof=1) requires at least two rewards.")
     numeric = [require_real(value, "rewards") for value in rewards]
-    _, _, advantages = group_statistics(
-        numeric,
+    normalized = compute_normalized_advantages(
+        {("group", "single"): numeric},
+        normalization="group",
         eps=eps,
-        ddof=ddof,
+        std_ddof=ddof,
         name="rewards",
     )
-    return advantages
+    return list(normalized[("group", "single")].advantages)
 
 
 @dataclass(frozen=True, slots=True)
@@ -77,10 +82,15 @@ class DiagnosticConfig:
     gap_success_drop_threshold: float = 0.02
     action_drift_threshold: float = 0.15
     length_outlier_ratio: float = 1.5
+    normalization: str = "group"
+    config_source: str = "api_default"
 
     def __post_init__(self) -> None:
         require_integer(self.top_k, "top_k", minimum=0)
         require_positive_finite(self.eps, "eps")
+        validate_normalization(self.normalization)
+        if not isinstance(self.config_source, str) or not self.config_source:
+            raise ValueError("config_source must be a non-empty string.")
         require_ddof(self.std_ddof, "std_ddof")
         require_real(self.task_success_threshold, "task_success_threshold")
         require_nonnegative_finite(self.std_tol, "std_tol")
@@ -200,6 +210,9 @@ class GroupInspection:
     all_wrong_aux_variance: bool
     effective_contrast: bool
     source_lines: list[int]
+    normalization: str = "group"
+    denominator_std: float | None = None
+    total_abs_advantage: float = 0.0
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -231,6 +244,7 @@ class StepMetrics:
     num_records: int
     group_stats: GroupVarianceSummary | None
     total_abs_advantage: float | None
+    scaled_total_abs_advantage: float | None
     all_wrong_aux_abs_advantage: float | None
     aux_advantage_ratio: float | None
     scaled_01x_aux_advantage_ratio: float | None
@@ -412,6 +426,7 @@ class DiagnosticReport:
     step_range: tuple[int, int]
     group_stats: GroupVarianceSummary | None
     total_abs_advantage: float | None
+    scaled_total_abs_advantage: float | None
     all_wrong_aux_abs_advantage: float | None
     aux_advantage_ratio: float | None
     scaled_01x_aux_advantage_ratio: float | None
@@ -435,6 +450,7 @@ class DiagnosticReport:
                 self.group_stats.to_dict() if self.group_stats is not None else None
             ),
             "total_abs_advantage": self.total_abs_advantage,
+            "scaled_total_abs_advantage": self.scaled_total_abs_advantage,
             "all_wrong_aux_abs_advantage": self.all_wrong_aux_abs_advantage,
             "aux_advantage_ratio": self.aux_advantage_ratio,
             "scaled_01x_aux_advantage_ratio": self.scaled_01x_aux_advantage_ratio,
@@ -590,31 +606,88 @@ def assess_data_quality(records: Sequence[RolloutRecord]) -> DataQualitySummary:
         == "observed_generation_batch_sidecar"
     ]
     if observed_sidecar_groups:
-        verified = all(
-            record.metadata["native_grouping"].get("provenance_verified") is True
-            for record in observed_sidecar_groups
-        )
         add(
             "GROUPING_FROM_OBSERVED_SIDECAR",
             "info",
             f"{len(observed_sidecar_groups)}/{len(records)} records use group IDs from "
             "a separately recorded generation-batch sidecar that was joined one-to-one "
-            "to native rows. The sidecar does not supply gradient or token-level data."
-            + (
-                " The producer logging schedule was verified from provenance."
-                if verified
-                else " No provenance manifest verified the producer logging schedule."
-            ),
+            "to native rows. The sidecar does not supply gradient or token-level data.",
             observed_sidecar_groups,
         )
-        if not verified:
+
+    native_groups = [
+        record
+        for record in records
+        if isinstance(record.metadata.get("native_grouping"), dict)
+    ]
+    if native_groups:
+        def native_flag(record: RolloutRecord, name: str) -> bool | None:
+            grouping = record.metadata["native_grouping"]
+            if name in grouping:
+                value = grouping[name]
+                return value if isinstance(value, bool) else None
+            if name == "schedule_verified" and grouping.get("provenance_verified") is True:
+                # V5.1.0 recorded schedule verification only through this legacy flag.
+                return True
+            return None
+
+        schedule_unverified = [
+            record
+            for record in native_groups
+            if native_flag(record, "schedule_verified") is False
+        ]
+        if schedule_unverified:
             add(
                 "NATIVE_SCHEDULE_UNVERIFIED",
                 "warning",
-                "The generation sidecar was supplied without a verified provenance "
-                "manifest, so the logging schedule and full generation-batch coverage "
-                "remain unverified.",
-                observed_sidecar_groups,
+                "The native grouping evidence did not verify the producer logging "
+                "schedule, so complete generation-batch coverage remains unverified.",
+                schedule_unverified,
+            )
+        content_partial = [
+            record
+            for record in native_groups
+            if native_flag(record, "content_complete") is False
+        ]
+        if content_partial:
+            add(
+                "NATIVE_CONTENT_INTEGRITY_PARTIAL",
+                "warning",
+                f"{len(content_partial)}/{len(records)} native records come from an "
+                "explicitly partial artifact whose count or digest does not match "
+                "provenance. Observed-group metrics remain scoped to supplied rows; "
+                "this is not a complete-run claim.",
+                content_partial,
+            )
+        content_undeclared = [
+            record
+            for record in native_groups
+            if native_flag(record, "content_complete") is None
+        ]
+        if content_undeclared:
+            add(
+                "NATIVE_CONTENT_INTEGRITY_UNDECLARED",
+                "warning",
+                f"{len(content_undeclared)}/{len(records)} native records lack explicit "
+                "content-completeness evidence (expected count/digest). Only the "
+                "observed input scope is reported.",
+                content_undeclared,
+            )
+        content_matched = [
+            record
+            for record in native_groups
+            if native_flag(record, "content_complete") is True
+            and native_flag(record, "schedule_verified") is True
+        ]
+        if content_matched:
+            add(
+                "NATIVE_PROVENANCE_CONTENT_VERIFIED",
+                "info",
+                f"{len(content_matched)}/{len(records)} native records passed both the "
+                "documented schedule check and the manifest count/digest check for the "
+                "supplied artifact. This verifies artifact identity, not semantic "
+                "correctness of the producer's rewards or advantages.",
+                content_matched,
             )
 
     groups: dict[tuple[int, str], list[RolloutRecord]] = {}
@@ -1200,6 +1273,55 @@ def analyze_rollouts(
     by_group = group_by_step_and_group(records)
     can_group = quality.group_metrics_available
     task_available = quality.task_metrics_available
+    batch_ids = verified_batch_ids(records) if cfg.normalization == "batch" else None
+    normalized_total: dict[tuple[int, str], Any] = {}
+    normalized_scaled: dict[tuple[int, str], Any] = {}
+    if can_group:
+        total_groups = {
+            key: [record.total_reward for record in group]
+            for key, group in by_group.items()
+        }
+        scaled_groups = {
+            key: [
+                finite_fsum(
+                    [
+                        0.0 if record.task_reward is None else record.task_reward,
+                        0.1
+                        * (
+                            record.total_reward
+                            - (0.0 if record.task_reward is None else record.task_reward)
+                        ),
+                    ],
+                    "scaled auxiliary counterfactual",
+                )
+                for record in group
+            ]
+            for key, group in by_group.items()
+        }
+        effective_ddofs = {
+            key: cfg.std_ddof if len(group) > 1 else 0
+            for key, group in by_group.items()
+        }
+        normalized_total = compute_normalized_advantages(
+            total_groups,
+            normalization=cfg.normalization,
+            eps=cfg.eps,
+            std_ddof=cfg.std_ddof,
+            batch_ids=batch_ids,
+            effective_group_ddofs=effective_ddofs,
+            name="total rewards",
+        )
+        # The counterfactual uses the same normalization. For batch mode its
+        # denominator is recomputed from all rows of each scaled full batch.
+        normalized_scaled = compute_normalized_advantages(
+            scaled_groups,
+            normalization=cfg.normalization,
+            eps=cfg.eps,
+            std_ddof=cfg.std_ddof,
+            batch_ids=batch_ids,
+            effective_group_ddofs=effective_ddofs,
+            name="scaled counterfactual rewards",
+        )
 
     global_median_tokens = float(np.median([r.completion_tokens for r in records]))
     step_medians: dict[int, float] = {
@@ -1272,6 +1394,22 @@ def analyze_rollouts(
                 declared_size = (
                     next(iter(declared_sizes)) if len(declared_sizes) == 1 else None
                 )
+                s_total_zero_var += int(is_total_zero_var)
+                s_task_zero_var += int(is_task_zero_var)
+                s_all_wrong_aux_var += int(is_all_wrong_aux_var)
+                s_effective_contrast += int(is_effective_contrast)
+                normalized_group = normalized_total[(step, group_id)]
+                advantages = list(normalized_group.advantages)
+                scaled_advantages = list(
+                    normalized_scaled[(step, group_id)].advantages
+                )
+                group_abs_adv = float(sum(abs(a) for a in advantages))
+                scaled_group_abs_adv = float(sum(abs(a) for a in scaled_advantages))
+                s_total_abs_adv += group_abs_adv
+                s_scaled_total_abs_adv += scaled_group_abs_adv
+                if is_all_wrong_aux_var:
+                    s_all_wrong_aux_abs_adv += group_abs_adv
+                    s_scaled_all_wrong_aux_abs_adv += scaled_group_abs_adv
                 group_inspections.append(
                     GroupInspection(
                         step=step,
@@ -1289,43 +1427,11 @@ def analyze_rollouts(
                         source_lines=sorted(
                             r.source_line for r in g_recs if r.source_line is not None
                         ),
+                        normalization=cfg.normalization,
+                        denominator_std=normalized_group.denominator_std,
+                        total_abs_advantage=group_abs_adv,
                     )
                 )
-                s_total_zero_var += int(is_total_zero_var)
-                s_task_zero_var += int(is_task_zero_var)
-                s_all_wrong_aux_var += int(is_all_wrong_aux_var)
-                s_effective_contrast += int(is_effective_contrast)
-                advantages = compute_group_advantages(
-                    total_rewards,
-                    eps=cfg.eps,
-                    ddof=group_ddof,
-                )
-                scaled_rewards = [
-                    finite_fsum(
-                        [
-                            0.0 if r.task_reward is None else r.task_reward,
-                            0.1
-                            * (
-                                r.total_reward
-                                - (0.0 if r.task_reward is None else r.task_reward)
-                            ),
-                        ],
-                        "scaled auxiliary counterfactual",
-                    )
-                    for r in g_recs
-                ]
-                scaled_advantages = compute_group_advantages(
-                    scaled_rewards,
-                    eps=cfg.eps,
-                    ddof=group_ddof,
-                )
-                group_abs_adv = float(sum(abs(a) for a in advantages))
-                scaled_group_abs_adv = float(sum(abs(a) for a in scaled_advantages))
-                s_total_abs_adv += group_abs_adv
-                s_scaled_total_abs_adv += scaled_group_abs_adv
-                if is_all_wrong_aux_var:
-                    s_all_wrong_aux_abs_adv += group_abs_adv
-                    s_scaled_all_wrong_aux_abs_adv += scaled_group_abs_adv
 
             for idx, rec in enumerate(g_recs):
                 reasons: list[str] = []
@@ -1400,6 +1506,7 @@ def analyze_rollouts(
                 effective_contrast_groups=s_effective_contrast,
             )
             step_total_abs: float | None = s_total_abs_adv
+            step_scaled_total_abs: float | None = s_scaled_total_abs_adv
             step_all_wrong_abs: float | None = s_all_wrong_aux_abs_adv
             step_aux_ratio: float | None = _safe_ratio(s_all_wrong_aux_abs_adv, s_total_abs_adv)
             step_scaled_ratio: float | None = _safe_ratio(
@@ -1408,6 +1515,7 @@ def analyze_rollouts(
         else:
             step_group_stats = None
             step_total_abs = None
+            step_scaled_total_abs = None
             step_all_wrong_abs = None
             step_aux_ratio = None
             step_scaled_ratio = None
@@ -1453,6 +1561,7 @@ def analyze_rollouts(
                 num_records=n_recs,
                 group_stats=step_group_stats,
                 total_abs_advantage=step_total_abs,
+                scaled_total_abs_advantage=step_scaled_total_abs,
                 all_wrong_aux_abs_advantage=step_all_wrong_abs,
                 aux_advantage_ratio=step_aux_ratio,
                 scaled_01x_aux_advantage_ratio=step_scaled_ratio,
@@ -1491,6 +1600,7 @@ def analyze_rollouts(
             effective_contrast_groups=global_effective_contrast,
         )
         global_total_abs: float | None = global_total_abs_adv
+        global_scaled_total_abs: float | None = global_scaled_total_abs_adv
         global_all_wrong_abs: float | None = global_all_wrong_aux_abs_adv
         global_aux_ratio: float | None = _safe_ratio(
             global_all_wrong_aux_abs_adv, global_total_abs_adv
@@ -1501,6 +1611,7 @@ def analyze_rollouts(
     else:
         global_group_stats = None
         global_total_abs = None
+        global_scaled_total_abs = None
         global_all_wrong_abs = None
         global_aux_ratio = None
         global_scaled_ratio = None
@@ -1541,6 +1652,7 @@ def analyze_rollouts(
         step_range=(steps_sorted[0], steps_sorted[-1]),
         group_stats=global_group_stats,
         total_abs_advantage=global_total_abs,
+        scaled_total_abs_advantage=global_scaled_total_abs,
         all_wrong_aux_abs_advantage=global_all_wrong_abs,
         aux_advantage_ratio=global_aux_ratio,
         scaled_01x_aux_advantage_ratio=global_scaled_ratio,

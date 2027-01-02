@@ -157,6 +157,23 @@ def test_audit_recomputes_none_and_batch_normalization_modes() -> None:
         replace(record, logged_advantage=logged)
         for record, logged in zip(records, batch_recomputed, strict=True)
     ]
+    batch_records = [
+        replace(
+            record,
+            metadata={
+                "synthetic": True,
+                "native_grouping": {
+                    "basis": "synthetic_verified_generation_batch",
+                    "advantage_batch_id": "batch-1",
+                    "batch_boundaries_verified": True,
+                    "schedule_verified": True,
+                    "content_complete": True,
+                    "provenance_verified": True,
+                },
+            },
+        )
+        for record in batch_records
+    ]
     batch_report = audit_logged_advantages(
         batch_records,
         AdvantageAuditConfig(eps=0.01, std_ddof=1, tolerance=1e-12, normalization="batch"),

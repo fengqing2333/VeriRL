@@ -7,26 +7,28 @@ Missing trainer advantages stay missing and are never replaced by recomputed one
 
 from __future__ import annotations
 
-import math
 from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
+from verirl.diagnostics.advantages import (
+    compute_normalized_advantages,
+    validate_normalization,
+    verified_batch_ids,
+)
 from verirl.diagnostics.metrics import (
     DataQualitySummary,
     assess_data_quality,
 )
 from verirl.numerics import (
     atomic_write_text,
-    group_statistics,
     require_ddof,
     require_integer,
     require_nonnegative_finite,
     require_positive_finite,
     stable_mean,
-    stable_mean_std,
     strict_json_dumps,
 )
 from verirl.schema import RolloutRecord
@@ -40,16 +42,15 @@ class AdvantageAuditConfig:
     std_ddof: int = 0
     tolerance: float = 1e-5
     normalization: str = "group"
+    config_source: str = "api_default"
 
     def __post_init__(self) -> None:
         require_positive_finite(self.eps, "eps")
         require_ddof(self.std_ddof, "std_ddof")
         require_nonnegative_finite(self.tolerance, "tolerance")
-        if self.normalization not in ("group", "batch", "none"):
-            raise ValueError(
-                "normalization must be one of 'group', 'batch', or 'none', "
-                f"got {self.normalization!r}."
-            )
+        validate_normalization(self.normalization)
+        if not isinstance(self.config_source, str) or not self.config_source:
+            raise ValueError("config_source must be a non-empty string.")
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -92,6 +93,8 @@ class AdvantageGroup:
     reason: str | None
     max_abs_deviation: float | None
     within_tolerance: bool | None
+    inconsistent_records: int
+    missing_logged_advantage_records: int
     items: list[AdvantageItem]
 
     def to_dict(self) -> dict[str, Any]:
@@ -116,9 +119,12 @@ class AdvantageAuditReport:
     within_tolerance_groups: int
     groups_outside_tolerance: int
     groups_missing_logged_advantage: int
+    groups_with_mixed_evidence: int
     groups_insufficient_size: int
     max_abs_deviation: float | None
     source_file: str | None
+    schedule_verified: bool | None
+    content_complete: bool | None
     groups: list[AdvantageGroup]
 
     @property
@@ -143,7 +149,11 @@ class AdvantageAuditReport:
         verdict = self.verdict
         if verdict == "unavailable":
             return None
-        return verdict == "consistent"
+        return bool(
+            verdict == "consistent"
+            and self.schedule_verified is not False
+            and self.content_complete is not False
+        )
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -161,13 +171,62 @@ class AdvantageAuditReport:
             "within_tolerance_groups": self.within_tolerance_groups,
             "groups_outside_tolerance": self.groups_outside_tolerance,
             "groups_missing_logged_advantage": self.groups_missing_logged_advantage,
+            "groups_with_mixed_evidence": self.groups_with_mixed_evidence,
             "groups_insufficient_size": self.groups_insufficient_size,
             "max_abs_deviation": self.max_abs_deviation,
             "source_file": self.source_file,
+            "schedule_verified": self.schedule_verified,
+            "content_complete": self.content_complete,
             "verdict": self.verdict,
             "passed": self.passed,
             "groups": [group.to_dict() for group in self.groups],
         }
+
+
+def _aggregate_evidence(
+    records: Sequence[RolloutRecord],
+) -> tuple[bool | None, bool | None]:
+    """Aggregate native provenance flags without upgrading legacy unknowns."""
+    native_groups = [
+        record.metadata["native_grouping"]
+        for record in records
+        if isinstance(record.metadata.get("native_grouping"), dict)
+    ]
+    if not native_groups:
+        return None, None
+
+    def schedule(grouping: dict[str, Any]) -> bool | None:
+        if grouping.get("integrity_status") == "no_provenance":
+            # No manifest was supplied, so schedule verification was never
+            # attempted. This is unknown evidence, not a failed check.
+            return None
+        if "schedule_verified" in grouping:
+            value = grouping["schedule_verified"]
+            return value if isinstance(value, bool) else None
+        legacy = grouping.get("provenance_verified")
+        return legacy if isinstance(legacy, bool) else None
+
+    def content(grouping: dict[str, Any]) -> bool | None:
+        value = grouping.get("content_complete")
+        return value if isinstance(value, bool) else None
+
+    schedule_values = [schedule(grouping) for grouping in native_groups]
+    content_values = [content(grouping) for grouping in native_groups]
+    schedule_result: bool | None
+    if any(value is False for value in schedule_values):
+        schedule_result = False
+    elif all(value is True for value in schedule_values):
+        schedule_result = True
+    else:
+        schedule_result = None
+    content_result: bool | None
+    if any(value is False for value in content_values):
+        content_result = False
+    elif all(value is True for value in content_values):
+        content_result = True
+    else:
+        content_result = None
+    return schedule_result, content_result
 
 
 def audit_logged_advantages(
@@ -202,6 +261,8 @@ def audit_logged_advantages(
         }
     source_label = None if source_file is None else str(source_file)
     logged_records = sum(record.logged_advantage is not None for record in records)
+    schedule_verified, content_complete = _aggregate_evidence(records)
+    batch_ids = verified_batch_ids(records) if cfg.normalization == "batch" else None
     quality = assess_data_quality(records)
     if not quality.group_metrics_available:
         reasons = "; ".join(
@@ -225,34 +286,37 @@ def audit_logged_advantages(
             within_tolerance_groups=0,
             groups_outside_tolerance=0,
             groups_missing_logged_advantage=0,
+            groups_with_mixed_evidence=0,
             groups_insufficient_size=0,
             max_abs_deviation=None,
             source_file=source_label,
+            schedule_verified=schedule_verified,
+            content_complete=content_complete,
             groups=[],
         )
 
     grouped: dict[tuple[int, str], list[RolloutRecord]] = defaultdict(list)
     for record in records:
         grouped[(record.step, record.group_id)].append(record)
-    batch_std_by_step: dict[int, float] = {}
-    if cfg.normalization == "batch":
-        rewards_by_step: dict[int, list[float]] = defaultdict(list)
-        for record in records:
-            rewards_by_step[record.step].append(record.total_reward)
-        for step, rewards_in_step in rewards_by_step.items():
-            if cfg.std_ddof == 1 and len(rewards_in_step) < 2:
-                raise ValueError(
-                    f"Batch normalization with ddof=1 is undefined for step {step} "
-                    f"with {len(rewards_in_step)} record(s)."
-                )
-            _, batch_std_by_step[step] = stable_mean_std(
-                rewards_in_step,
-                ddof=cfg.std_ddof,
-                name=f"batch rewards at step {step}",
-            )
+    eligible: dict[tuple[int, str], list[float]] = {}
+    effective_ddofs: dict[tuple[int, str], int] = {}
+    for key, records_in_group in grouped.items():
+        if cfg.std_ddof == 1 and len(records_in_group) < 2:
+            continue
+        eligible[key] = [record.total_reward for record in records_in_group]
+        effective_ddofs[key] = cfg.std_ddof if len(records_in_group) > 1 else 0
+    normalized = compute_normalized_advantages(
+        eligible,
+        normalization=cfg.normalization,
+        eps=cfg.eps,
+        std_ddof=cfg.std_ddof,
+        batch_ids=batch_ids,
+        effective_group_ddofs=effective_ddofs,
+        name="total rewards",
+    )
 
     group_rows: list[AdvantageGroup] = []
-    compared = within = outside = missing = insufficient = 0
+    compared = within = outside = missing = insufficient = mixed = 0
     compared_records = 0
     deviations: list[float] = []
     for (step, group_id), records_in_group in sorted(grouped.items()):
@@ -278,35 +342,21 @@ def audit_logged_advantages(
                     ),
                     max_abs_deviation=None,
                     within_tolerance=None,
+                    inconsistent_records=0,
+                    missing_logged_advantage_records=sum(
+                        record.logged_advantage is None for record in records_in_group
+                    ),
                     items=[],
                 )
             )
             insufficient += 1
             continue
 
-        group_ddof = cfg.std_ddof if len(records_in_group) > 1 else 0
-        _, reward_std, _ = group_statistics(
-            total_rewards,
-            eps=cfg.eps,
-            ddof=group_ddof,
-            name="total rewards",
-        )
-        if cfg.normalization == "group":
-            denominator_std: float | None = reward_std
-            recomputed_values = [
-                (value - mean) / (reward_std + cfg.eps) for value in total_rewards
-            ]
-        elif cfg.normalization == "none":
-            denominator_std = None
-            recomputed_values = [value - mean for value in total_rewards]
-        else:
-            denominator_std = batch_std_by_step[step]
-            recomputed_values = [
-                (value - mean) / (denominator_std + cfg.eps)
-                for value in total_rewards
-            ]
-        if not all(math.isfinite(value) for value in recomputed_values):
-            raise ValueError("Numeric overflow while recomputing group advantages.")
+        group_ddof = effective_ddofs[(step, group_id)]
+        normalized_group = normalized[(step, group_id)]
+        reward_std = normalized_group.std
+        denominator_std = normalized_group.denominator_std
+        recomputed_values = list(normalized_group.advantages)
         items: list[AdvantageItem] = []
         logged_values: list[float | None] = []
         deviations_in_group: list[float] = []
@@ -333,22 +383,47 @@ def audit_logged_advantages(
                 )
             )
         max_deviation = max(deviations_in_group) if deviations_in_group else None
-        if any(value is None for value in logged_values):
-            status = "missing_logged_advantage"
-            reason_text: str | None = (
-                "At least one candidate has no trainer-reported advantage; no complete "
-                "group comparison is claimed."
-            )
-            group_within: bool | None = None
+        missing_count = sum(value is None for value in logged_values)
+        inconsistent_records = sum(
+            item.deviation is not None and item.deviation > cfg.tolerance
+            for item in items
+        )
+        confirmed_inconsistent = inconsistent_records > 0
+        if missing_count:
             missing += 1
+        if confirmed_inconsistent:
+            outside += 1
+            group_within: bool | None = False
+            status = "outside_tolerance"
+            if missing_count:
+                mixed += 1
+                reason_text = (
+                    f"Confirmed {inconsistent_records} candidate(s) outside tolerance "
+                    f"and {missing_count} candidate(s) with no logged advantage. "
+                    "Both evidence gaps and the confirmed deviation are retained."
+                )
+            else:
+                reason_text = (
+                    f"Confirmed {inconsistent_records} candidate(s) outside tolerance."
+                )
+            if not missing_count:
+                compared += 1
+                compared_records += len(records_in_group)
+        elif missing_count:
+            status = "missing_logged_advantage"
+            reason_text = (
+                "At least one candidate has no trainer-reported advantage; no complete "
+                "group comparison is claimed. No deviation beyond tolerance was "
+                "confirmed among the logged rows."
+            )
+            group_within = None
         else:
             assert max_deviation is not None
-            group_within = max_deviation <= cfg.tolerance
-            status = "compared" if group_within else "outside_tolerance"
+            group_within = True
+            status = "compared"
             reason_text = None
             compared += 1
-            within += int(group_within)
-            outside += int(not group_within)
+            within += 1
             compared_records += len(records_in_group)
         group_rows.append(
             AdvantageGroup(
@@ -365,6 +440,8 @@ def audit_logged_advantages(
                 reason=reason_text,
                 max_abs_deviation=max_deviation,
                 within_tolerance=group_within,
+                inconsistent_records=inconsistent_records,
+                missing_logged_advantage_records=missing_count,
                 items=items,
             )
         )
@@ -384,9 +461,12 @@ def audit_logged_advantages(
         within_tolerance_groups=within,
         groups_outside_tolerance=outside,
         groups_missing_logged_advantage=missing,
+        groups_with_mixed_evidence=mixed,
         groups_insufficient_size=insufficient,
         max_abs_deviation=max(deviations) if deviations else None,
         source_file=source_label,
+        schedule_verified=schedule_verified,
+        content_complete=content_complete,
         groups=group_rows,
     )
 
@@ -411,8 +491,11 @@ def render_advantage_audit_markdown(report: AdvantageAuditReport) -> str:
         f"- **Available**: {report.available}",
         f"- **Normalization**: `{report.config.normalization}`",
         f"- **Formula**: `{formula}`",
+        f"- **Configuration source**: `{report.config.config_source}`",
         f"- **Tolerance**: absolute difference `<= {report.config.tolerance:g}`",
         f"- **Verdict**: `{report.verdict}`",
+        f"- **Source schedule verified**: {report.schedule_verified}",
+        f"- **Source content complete**: {report.content_complete}",
         f"- **Source file**: `{report.source_file}`"
         if report.source_file is not None
         else "- **Source file**: N/A",
@@ -429,6 +512,8 @@ def render_advantage_audit_markdown(report: AdvantageAuditReport) -> str:
         f"- **Within tolerance**: {report.within_tolerance_groups}",
         f"- **Outside tolerance**: {report.groups_outside_tolerance}",
         f"- **Missing logged advantage**: {report.groups_missing_logged_advantage}",
+        f"- **Groups with confirmed deviation and missing evidence**: "
+        f"{report.groups_with_mixed_evidence}",
         f"- **Insufficient group size**: {report.groups_insufficient_size}",
         f"- **Maximum absolute deviation**: {report.max_abs_deviation}",
         f"- **Passed**: {report.passed}",
@@ -458,6 +543,9 @@ def render_advantage_audit_markdown(report: AdvantageAuditReport) -> str:
                 f"- Epsilon: {group.eps:g}",
                 f"- Status: `{group.status}`",
                 f"- Maximum absolute deviation: {group.max_abs_deviation}",
+                f"- Inconsistent candidates: {group.inconsistent_records}",
+                f"- Missing logged advantages in group: "
+                f"{group.missing_logged_advantage_records}",
             ]
         )
         if group.reason:

@@ -37,6 +37,19 @@ def render_markdown_report(report: DiagnosticReport) -> str:
     drift = report.drift
     quality = report.data_quality
     telemetry = report.training_telemetry
+    cfg = report.config
+    if cfg.normalization == "group":
+        formula = (
+            "(R_i - group_mean) / "
+            f"(std_group(ddof={cfg.std_ddof}) + eps={cfg.eps:g})"
+        )
+    elif cfg.normalization == "batch":
+        formula = (
+            "(R_i - group_mean) / "
+            f"(std_batch(ddof={cfg.std_ddof}) + eps={cfg.eps:g})"
+        )
+    else:
+        formula = "R_i - group_mean"
 
     lines: list[str] = [
         "# VeriRL Diagnostic Report",
@@ -108,10 +121,10 @@ def render_markdown_report(report: DiagnosticReport) -> str:
             f"{quality.reliable_group_count}; unusable groups: {quality.unusable_group_count}.",
             f"- Truncated records: {quality.truncated_records}; reused group_id values across "
             f"steps: {len(quality.cross_step_group_ids)}.",
-            f"- Group key is `(step, group_id)`; standard advantages use "
-            f"`(R_i - group_mean) / (std(ddof={report.config.std_ddof}) + "
-            f"eps={report.config.eps:g})`, "
-            "with recorded auxiliary weights reflected in `total_reward`. The auxiliary-share "
+            f"- Group key is `(step, group_id)`; scalar advantages use "
+            f"`{formula}` with normalization `{cfg.normalization}` "
+            f"(configuration source: `{cfg.config_source}`), with recorded auxiliary "
+            "weights reflected in `total_reward`. The auxiliary-share "
             "denominator is `sum(abs(A_i))` over all groups. These are recomputed scalar-reward "
             "quantities, not measured gradient contributions.",
         ]
@@ -184,8 +197,9 @@ def render_markdown_report(report: DiagnosticReport) -> str:
         lines.extend(
             [
                 "| Step | Group | Prompt IDs | Observed/Declared | Mean total | Std total | "
-                "Task successes | All-wrong aux variance | Source lines |",
-                "|---:|---|---|---:|---:|---:|---:|---|---|",
+                "Task successes | All-wrong aux variance | Normalization | Denominator std | "
+                "Sum abs advantage | Source lines |",
+                "|---:|---|---|---:|---:|---:|---:|---|---|---|---:|---|",
             ]
         )
         for group in report.group_index:
@@ -205,7 +219,9 @@ def render_markdown_report(report: DiagnosticReport) -> str:
                 f"{group.observed_records}/{declared} | "
                 f"{group.mean_total_reward:.6g} | {group.total_reward_std:.6g} | "
                 f"{group.task_success_count}/{group.observed_records} | "
-                f"{group.all_wrong_aux_variance} | {source_lines} |"
+                f"{group.all_wrong_aux_variance} | {group.normalization} | "
+                f"{'N/A' if group.denominator_std is None else f'{group.denominator_std:.6g}'} | "
+                f"{group.total_abs_advantage:.6g} | {source_lines} |"
             )
     else:
         lines.append("No reliable group records are available for this index.")

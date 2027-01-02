@@ -140,7 +140,14 @@ def test_provenance_accepts_verified_single_batch_and_detects_version_or_num_gen
         provenance_path=manifest,
     )
     assert len(result.records) == 8
-    assert result.records[0].metadata["native_grouping"]["provenance_verified"] is True
+    grouping = result.records[0].metadata["native_grouping"]
+    assert grouping["schedule_verified"] is True
+    assert grouping["content_complete"] is None
+    assert grouping["provenance_verified"] is False
+    assert any(
+        warning.code == "NATIVE_CONTENT_INTEGRITY_UNDECLARED"
+        for warning in result.report.warnings
+    )
 
     manifest.write_text(json.dumps(_provenance(num_generations=8)), encoding="utf-8")
     with pytest.raises(ValueError, match="num_generations"):
@@ -203,6 +210,7 @@ def test_sidecar_supplies_observed_group_ids_and_disambiguates_repeated_prompts(
     warnings = {warning.code for warning in result.report.warnings}
     assert "NATIVE_GROUPING_FROM_SIDECAR" in warnings
     assert {warning.code for warning in result.report.warnings} == {
+        "NATIVE_CONTENT_INTEGRITY_UNDECLARED",
         "NATIVE_GROUPING_FROM_ORDER",
         "NATIVE_GROUPING_FROM_SIDECAR",
         "NATIVE_TRUNCATION_NOT_RECORDED",

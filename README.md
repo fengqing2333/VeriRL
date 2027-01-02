@@ -1,12 +1,32 @@
 # VeriRL
 
-**Current release** `v5.1.0` · [V5.1 Guide](docs/V5_1_TRL_GUIDE.md) · [V5.1 Validation](docs/V5_1_VALIDATION.md) · [V5.1 Acceptance](docs/V5_1_ACCEPTANCE.md) · [V5.0 Guide](docs/V5_trl_GUIDE.md) · [V4.5 Guide](docs/V4_5_GUIDE.md) · [V4.5 Acceptance](docs/V4_5_ACCEPTANCE.md) · [v4.0 Research Report](docs/EXPERIMENTS_V4.md) · [v4.3 Pre-Registered Protocol](docs/V4_PROTOCOL.md) · [v4 Proposal (中文)](docs/ROADMAP_V4.md) · [v3.0 Report](docs/EXPERIMENTS_V3.md) · [v3.2 Protocol](docs/V3_PROTOCOL.md) · [v2.1 Report](docs/EXPERIMENTS_V2_1.md) · [v2.0 Report](docs/EXPERIMENTS_V2.md) · [v1.0 Report](docs/EXPERIMENTS.md)
+**Current release** `v5.1.1` · [V5.1.1 Acceptance](docs/V5_1_1_ACCEPTANCE.md) · [V5.1 Guide](docs/V5_1_TRL_GUIDE.md) · [V5.1 Validation](docs/V5_1_VALIDATION.md) · [V5.1 Acceptance](docs/V5_1_ACCEPTANCE.md) · [V5.0 Guide](docs/V5_trl_GUIDE.md) · [V4.5 Guide](docs/V4_5_GUIDE.md) · [V4.5 Acceptance](docs/V4_5_ACCEPTANCE.md) · [v4.0 Research Report](docs/EXPERIMENTS_V4.md) · [v4.3 Pre-Registered Protocol](docs/V4_PROTOCOL.md) · [v4 Proposal (中文)](docs/ROADMAP_V4.md) · [v3.0 Report](docs/EXPERIMENTS_V3.md) · [v3.2 Protocol](docs/V3_PROTOCOL.md) · [v2.1 Report](docs/EXPERIMENTS_V2_1.md) · [v2.0 Report](docs/EXPERIMENTS_V2.md) · [v1.0 Report](docs/EXPERIMENTS.md)
 
 **Framework-agnostic RLVR Reward Hacking Diagnostics, Pluggable Verifier/Evaluator Auditing, and Transparent Single-GPU PyTorch Post-Training.**
 
 **VeriRL** is a lightweight, white-box toolkit for **Reinforcement Learning with Verifiable Rewards (RLVR)** — designed to run diagnostics and verifier audits on **pure CPU** (zero GPU/PyTorch required) and full **SFT / Online DPO / GRPO / Dr.GRPO / Correctness-Aware GRPO** post-training on a single consumer **12 GB GPU (RTX 4070)**.
 
-## What's New in V5.1.0
+## What's New in V5.1.1
+
+- **Fail-closed native integrity**: provenance manifests now verify exported
+  row counts and SHA-256 or raw parquet file sets/each digest/total rows.
+  Truncated steps, dropped groups, equal-length replacement, and mismatches
+  are rejected by default. Explicit `--allow-partial-native` subset analysis
+  still labels `content_complete=false`, `provenance_verified=false`, and
+  cannot pass the overall audit even when scalar arithmetic is consistent.
+- **One normalization implementation**: `diagnose --normalization
+  group|batch|none` now shares its denominator, ddof, epsilon, and counterfactual
+  implementation with `audit-advantages`; batch mode requires verified batch
+  boundaries and recomputes scaled batch denominators from the full batch.
+- **No masked anomalies**: a confirmed advantage deviation plus missing rows in
+  the same group stays `inconsistent`, exits nonzero, and reports both pieces
+  of evidence. Missing-only stays `insufficient_evidence`; uncomputable stays
+  `unavailable`.
+- **Explicit CLI review**: `scripts/review_v5_1_1.py` prints the actual CLI and
+  imported package path/version and checks the three reliability findings,
+  real A/C1/C2 independent recomputation, and negative controls.
+
+### V5.1.0 capabilities
 
 - **Fail-closed numeric validation**: NaN/Infinity, wrong types, non-positive epsilon, negative tolerance, unsupported `std_ddof`, overflowing totals/statistics, and non-standard JSON constants are rejected across Python API, CLI, config, and serialization boundaries. Zero tolerance remains valid. Invalid parameters produce no report artifact.
 - **Honest audit verdicts and coverage**: `consistent`, `inconsistent`, `insufficient_evidence`, and `unavailable` are distinct. Reports include record/group coverage, missing logged-advantage counts, input file and physical line, and per-candidate recomputation. Total-only rows, inferred groups, zero groups, and missing advantages never silently pass.

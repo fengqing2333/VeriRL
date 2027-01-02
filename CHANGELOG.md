@@ -2,6 +2,51 @@
 
 All notable changes to `VeriRL` will be documented in this file.
 
+## [5.1.1] - 2027-01-02
+
+### Fixed
+- **Native content integrity is checked, not inferred from schedule metadata**:
+  - A TRL provenance manifest now verifies the supplied JSONL export's declared
+    row count and SHA-256, or raw parquet file names, each file SHA-256, total
+    row count, and file-set equality. Truncated steps, dropped groups,
+    equal-length replacement, extra files, and native/export digest
+    mismatches fail by default with expected/observed details and no output.
+  - `allow_partial_native=True` / `--allow-partial-native` explicitly allows
+    labeled subset analysis: schedule verification can remain true, while
+    content completeness and provenance verification are false.
+  - Missing declared expectations report only observed scope with
+    `content_complete=None` and an `undeclared` warning. No complete-run claim
+    is invented.
+  - Conversion reports and every native record now expose schedule/content/
+    integrity states; diagnostic data-quality issues and Markdown audit reports
+    disclose them. An explicitly partial artifact can be numerically
+    `consistent` but is never overall `passed`.
+- **Diagnostics and audits share all scalar advantage normalization**:
+  - `diagnose --normalization group|batch|none` now uses the same verified
+    implementation as `audit-advantages`. Reports state epsilon, ddof,
+    denominator std, normalization, configuration source, and per-group
+    absolute advantage sums.
+  - Batch normalization requires an explicit verified generation-batch ID
+    (with a narrow legacy compatibility path for V5.1.0 sidecars and verified
+    single-batch native order) and fails on mixed/unverified boundaries.
+  - The 0.1x auxiliary counterfactual uses the same mode for the original and
+    scaled values; batch denominators are recomputed from every candidate in
+    the modified complete batch. The report exposes global and per-step scaled
+    absolute advantage totals so denominator regressions cannot hide behind
+    cancelling ratios.
+- **Confirmed numeric inconsistency is no longer masked by missing values**:
+  - A group with one advantage beyond tolerance and another missing is
+    `outside_tolerance` and `inconsistent`, exits nonzero, and retains both
+    the confirmed-deviation item and missing row/line. Group/API/JSON/Markdown
+    counters agree and include mixed-evidence counts.
+  - Missing-only groups remain `insufficient_evidence`; uncomputable groups
+    remain `unavailable` with no invented anomaly counts.
+- Added V5.1.1 public synthetic reliability tests, optional real-artifact
+  independent recomputation tests, and `scripts/review_v5_1_1.py`, which accepts
+  an explicit CLI or source module and prints the executable, package version,
+  Python version, and import path. `.local/review_51.py` remains the old release
+  comparison.
+
 ## [5.1.0] - 2027-01-02
 
 ### Added

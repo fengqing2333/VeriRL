@@ -32,6 +32,7 @@ class ConversionReport:
     task_reward_key: str | None = None
     task_reward_key_source: str = "none"
     field_paths: dict[str, str] = field(default_factory=dict)
+    provenance: dict[str, Any] | None = None
     warnings: list[AdapterWarning] = field(default_factory=list)
 
     def warn(
@@ -60,6 +61,7 @@ class ConversionReport:
             "task_reward_key": self.task_reward_key,
             "task_reward_key_source": self.task_reward_key_source,
             "field_paths": dict(self.field_paths),
+            "provenance": self.provenance,
             "warnings": [warning.to_dict() for warning in self.warnings],
         }
 
